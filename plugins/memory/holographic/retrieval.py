@@ -306,7 +306,7 @@ def _env_float(name: str, default: float) -> float:
 #
 #   "Is fail2ban (or anything like it) running on server-a, and what jail
 #    settings — bantime, findtime, maxretry — does it apply to SSH logins?"   0.023  -> abstains
-#   "Is fail2ban running on server-a and what are its jail settings"             0.164  -> does not
+#   "Is fail2ban running on server-a and what are its jail settings"          0.164  -> does not
 #
 # A vague query is a loose target, so a merely-adjacent fact clears it. The
 # probe set is written in long, specific questions, so the floor is calibrated
