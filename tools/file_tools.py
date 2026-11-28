@@ -683,7 +683,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         block_error = get_read_block_error(str(_resolved))
         if block_error:
             return tool_error(block_error)
-        cron_refusal = report_prompt_read_refusal(str(_resolved), offset, limit)
+        cron_refusal = report_prompt_read_refusal(str(_resolved), offset, limit, task_id)
         if cron_refusal:
             return cron_refusal
 
@@ -1126,7 +1126,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         block_error = get_read_block_error(resolved_search_path)
         if block_error:
             return tool_error(block_error)
-        cron_refusal = home_search_refusal(resolved_search_path)
+        cron_refusal = home_search_refusal(resolved_search_path, task_id)
         if cron_refusal:
             return cron_refusal
 

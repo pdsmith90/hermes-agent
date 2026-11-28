@@ -7,9 +7,9 @@ run's 30 minutes. A briefing job read every run document from its top on 3 of
 11 mornings, which returns the job's whole prompt section before the result:
 its context overflowed twice and the briefing misreported one of the reports.
 
-The run documents here are built from the scheduler's own frame constants, so
-a change to the writer's format fails these tests instead of silently
-disarming the read guard.
+The run documents here are assembled by the scheduler's own header writer and
+frame constants, so a change to the writer's format fails these tests instead
+of silently disarming the read guard.
 """
 
 import json
@@ -17,28 +17,49 @@ import json
 import pytest
 
 import tools.file_tools as ft
+import tools.file_tools_paths as ftp
 from agent.tool_result_classification import is_guardrail_refusal
+from cron import scheduler as sched
 from cron.scheduler_prompt import (
-    _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
-    _RESPONSE_TERMINATOR, _job_doc_header)
+    _PROMPT_FRAME, _PROMPT_HEADING, _RESPONSE_FRAME, _RESPONSE_HEADING, _RESPONSE_TERMINATOR)
 from tools import cron_file_guards as guards
+from tools import terminal_tool
 
-PROMPT = ("You are a scheduled job.\n\n## Script Output\nfid=1\n\n"
+JOB = {"schedule_display": "25 4 * * *"}
+LEDGER = "## Fact-store ledger (system-generated)\ncreated 1, updated 0\n"
+SECRET_LINE = "never print a line shaped like EXAMPLE_API_KEY=<value>"
+PROMPT = ("You are a scheduled job.\n" + SECRET_LINE + "\n\n## Script Output\nfid=1\n\n"
           "Read each report with sed -n '/^## Response$/,$p'.\n## Response\n\nquoted, not the boundary\n"
           f"{_RESPONSE_FRAME}7\n{_RESPONSE_HEADING}also quoted")
 RESPONSE = "# Research\n\nfid=5 answered.\nBacklog 2 -> 1"
 
 
-def run_document(prompt=PROMPT, response=RESPONSE):
+def _framed_response(response):
+    return f"{_RESPONSE_FRAME}{len(response)}\n{_RESPONSE_HEADING}{response}{_RESPONSE_TERMINATOR}"
+
+
+def run_document(prompt=PROMPT, response=RESPONSE, ledger=LEDGER):
     """A finished agent run, assembled the way cron.scheduler.run_job writes it."""
-    header = _job_doc_header("research", "abc123def456", "2026-01-02 04:25:30", "agent") + "\n"
-    return (header + f"{_PROMPT_FRAME}{len(prompt)}\n{_PROMPT_HEADING}{prompt}{_PROMPT_SEPARATOR}"
-            + f"{_RESPONSE_FRAME}{len(response)}\n{_RESPONSE_HEADING}{response}{_RESPONSE_TERMINATOR}")
+    return sched._run_doc_header(JOB, "research", "abc123def456", prompt, ledger=ledger,
+                                 prompt_stamp=f"{_PROMPT_FRAME}{len(prompt)}\n") + _framed_response(response)
+
+
+def masked(document):
+    """The stored form of a run whose prompt held secret-shaped text: masked after the stamp was counted."""
+    assert SECRET_LINE in document
+    return document.replace("EXAMPLE_API_KEY=<value>", "EXAMPLE_API_KEY=***")
+
+
+def failed_run_document():
+    return sched._run_doc_header(JOB, "research (FAILED)", "abc123def456", PROMPT, ledger=LEDGER) + "## Error\n\nboom\n"
+
+
+SCRIPT_RUN = "# Cron Job: render\n\n**Job ID:** abc\n**Mode:** no_agent (script)\n\n---\n\nrendered 12 facts\n"
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """A home directory holding a Hermes home with one run document and one project."""
+    """A home directory holding a Hermes home with one job's output directory and one project."""
     hermes = tmp_path / ".hermes"
     (hermes / "cron" / "output" / "abc123def456").mkdir(parents=True)
     (tmp_path / "project").mkdir()
@@ -46,6 +67,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(hermes))
     monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    monkeypatch.setattr(terminal_tool, "_session_cwd", {})
     return tmp_path
 
 
@@ -56,39 +78,51 @@ def report(home):
     return path
 
 
-def _lines(text):
-    return text.split("\n")
+def _span(path):
+    with open(path, newline="") as handle:
+        return guards.prompt_section_lines(handle.read())
 
 
 # ── where the prompt section is ──────────────────────────────────────────────
 
 
-def test_the_prompt_section_is_found_by_its_length_frame_not_by_quoted_headings():
-    doc = run_document()
-    first, response = guards.prompt_section_lines(doc)
-    lines = _lines(doc)
-    assert lines[first - 1] == f"{_PROMPT_FRAME}{len(PROMPT)}"
+@pytest.mark.parametrize("document", [run_document(), masked(run_document())], ids=["as-stamped", "masked-after-the-stamp"])
+def test_the_prompt_section_runs_from_its_frame_to_the_frame_that_ends_the_document(document):
+    first, response = guards.prompt_section_lines(document)
+    lines = document.split("\n")
+    assert lines[first - 1] == f"{_PROMPT_FRAME}{len(PROMPT)}" and lines[first] == _PROMPT_HEADING.strip()
     assert lines[response - 1] == f"{_RESPONSE_FRAME}{len(RESPONSE)}"
-    # The prompt quotes both the heading and a whole response frame; neither is the boundary.
-    assert "\n".join(lines[response - 1:]).endswith(RESPONSE + _RESPONSE_TERMINATOR)
+    # The prompt quotes the heading and a whole response frame; neither is the boundary.
     assert "also quoted" in "\n".join(lines[first - 1:response - 1])
+    assert "\n".join(lines[:first - 1]).endswith(LEDGER)
 
 
-@pytest.mark.parametrize("doc", [
-    _job_doc_header("render", "abc", "2026-01-02 05:29:00", "no_agent (script)") + "\n---\n\nrendered 12 facts\n",
+def test_a_frame_quoted_in_the_response_is_not_the_boundary():
+    response = RESPONSE + "\nThe writer stamps:\n" + _framed_response("x")
+    document = run_document(response=response)
+    _first, start = guards.prompt_section_lines(document)
+    assert document.split("\n")[start - 1] == f"{_RESPONSE_FRAME}{len(response)}"
+
+
+@pytest.mark.parametrize("document", [
+    SCRIPT_RUN,
+    failed_run_document(),
     "# Cron Job: old\n\n## Prompt\n\nunframed prompt\n\n## Response\n\nunframed answer\n",
-    run_document().replace(f"{_PROMPT_FRAME}{len(PROMPT)}", f"{_PROMPT_FRAME}{len(PROMPT) + 3}"),
-    run_document().split(_RESPONSE_FRAME)[0][:-40],
-])
-def test_a_document_without_a_well_formed_frame_has_no_prompt_section_to_guard(doc):
-    assert guards.prompt_section_lines(doc) is None
+    run_document()[:-5],                                                     # cut short: the stamp overruns
+    run_document().replace(f"{_RESPONSE_FRAME}{len(RESPONSE)}", f"{_RESPONSE_FRAME}{len(RESPONSE) + 2}"),
+    run_document(ledger=LEDGER + "\n" + _PROMPT_HEADING + "a heading the frame does not own\n"),
+], ids=["script-run", "failed-run", "unframed", "cut-short", "wrong-response-stamp", "foreign-first-heading"])
+def test_a_document_that_is_not_a_framed_finished_run_is_not_guarded(document):
+    assert guards.prompt_section_lines(document) is None
 
 
 # ── read_file on a run document ──────────────────────────────────────────────
 
 
-def test_a_cron_read_from_the_top_is_refused_and_names_the_offset_of_the_result(report):
-    first, response = guards.prompt_section_lines(report.read_text())
+@pytest.mark.parametrize("stored", [run_document, lambda: masked(run_document())], ids=["as-stamped", "masked"])
+def test_a_cron_read_from_the_top_is_refused_and_names_the_offset_of_the_result(report, stored):
+    report.write_text(stored())
+    first, response = _span(report)
     out = ft.read_file_tool(str(report))
     assert is_guardrail_refusal(out)
     error = json.loads(out)["error"]
@@ -98,11 +132,12 @@ def test_a_cron_read_from_the_top_is_refused_and_names_the_offset_of_the_result(
 
 
 def test_the_result_and_the_header_stay_readable(report):
-    first, response = guards.prompt_section_lines(report.read_text())
+    first, response = _span(report)
     result = json.loads(ft.read_file_tool(str(report), offset=response))
     assert "fid=5 answered." in result["content"] and "scheduled job" not in result["content"]
     header = json.loads(ft.read_file_tool(str(report), limit=first - 1))
-    assert "# Cron Job: research" in header["content"] and "scheduled job" not in header["content"]
+    assert "# Cron Job: research" in header["content"] and "created 1, updated 0" in header["content"]
+    assert "scheduled job" not in header["content"]
 
 
 @pytest.mark.parametrize("window", [
@@ -111,11 +146,19 @@ def test_the_result_and_the_header_stay_readable(report):
     lambda first, response: {"offset": first + 1, "limit": 2},          # wholly inside
 ])
 def test_any_window_that_touches_the_prompt_section_is_refused(report, window):
-    first, response = guards.prompt_section_lines(report.read_text())
+    first, response = _span(report)
     assert is_guardrail_refusal(ft.read_file_tool(str(report), **window(first, response)))
 
 
-def test_a_tilde_path_is_the_same_document(report, home):
+def test_a_carriage_return_in_the_header_does_not_shift_the_lines(report):
+    report.write_text(run_document(ledger="## Fact-store ledger\nnote: a\rb\n"), newline="")
+    first, response = _span(report)
+    assert not is_guardrail_refusal(ft.read_file_tool(str(report), limit=first - 1))
+    assert is_guardrail_refusal(ft.read_file_tool(str(report), limit=first))
+    assert "fid=5 answered." in json.loads(ft.read_file_tool(str(report), offset=response))["content"]
+
+
+def test_a_tilde_path_is_the_same_document(report):
     assert is_guardrail_refusal(ft.read_file_tool("~/.hermes/cron/output/abc123def456/" + report.name))
 
 
@@ -125,13 +168,19 @@ def test_outside_a_cron_session_the_whole_document_is_read(report, monkeypatch):
     assert "scheduled job" in result["content"] and "fid=5 answered." in result["content"]
 
 
-def test_a_cron_run_reads_other_files_whole(home):
-    notes = home / "project" / "report.md"
-    notes.write_text(run_document())      # same text, but not a run document: it is outside cron/output
-    assert "scheduled job" in json.loads(ft.read_file_tool(str(notes)))["content"]
-    script_lane = home / ".hermes" / "cron" / "output" / "abc123def456" / "2026-01-02_05-29-00.md"
-    script_lane.write_text(_job_doc_header("render", "abc", "2026-01-02 05:29:00", "no_agent (script)") + "\nok\n")
-    assert "no_agent" in json.loads(ft.read_file_tool(str(script_lane)))["content"]
+@pytest.mark.parametrize("where", ["project/report.md", ".hermes/research/report.md",
+                                   ".hermes/cron/output/abc123def456/report.txt"])
+def test_only_a_markdown_document_under_cron_output_is_guarded(home, where):
+    path = home / where
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(run_document())
+    assert "scheduled job" in json.loads(ft.read_file_tool(str(path)))["content"]
+
+
+@pytest.mark.parametrize("document", [SCRIPT_RUN, failed_run_document()], ids=["script-run", "failed-run"])
+def test_a_run_document_without_frames_is_read_whole(report, document):
+    report.write_text(document)
+    assert "# Cron Job:" in json.loads(ft.read_file_tool(str(report)))["content"]
 
 
 # ── search_files over the home directory ─────────────────────────────────────
@@ -139,20 +188,30 @@ def test_a_cron_run_reads_other_files_whole(home):
 
 @pytest.mark.parametrize("root", ["home", "parent", "tilde"])
 def test_a_cron_search_rooted_at_or_above_home_is_refused_without_searching(home, root, monkeypatch):
-    searched = []
-    monkeypatch.setattr(ft, "_get_file_ops", lambda task_id: searched.append(task_id) or pytest.fail("searched"))
+    monkeypatch.setattr(ft, "_get_file_ops", lambda task_id: pytest.fail("the search ran"))
     path = {"home": str(home), "parent": str(home.parent), "tilde": "~"}[root]
     out = ft.search_tool("needle", path=path)
     assert is_guardrail_refusal(out) and json.loads(out)["error"].startswith("BLOCKED: ")
-    assert "`path`" in json.loads(out)["error"] and not searched
+    assert "`path`" in json.loads(out)["error"]
 
 
-def test_a_cron_search_without_a_path_is_refused_when_the_working_directory_is_home(home, monkeypatch):
-    monkeypatch.setattr(ft, "_resolve_path_for_task", lambda path, task_id: home / path)
-    for path in (".", "./"):
-        assert is_guardrail_refusal(ft._handle_search_files({"pattern": "needle", "path": path}))
-    assert is_guardrail_refusal(ft._handle_search_files({"pattern": "needle"}))
-    assert is_guardrail_refusal(ft._handle_search_files({"pattern": "needle", "path": None}))
+@pytest.mark.parametrize("args", [{}, {"path": "."}, {"path": "./"}, {"path": None}, {"path": " "}])
+def test_a_cron_search_without_a_path_is_refused_when_the_working_directory_is_home(home, args, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", str(home))
+    assert is_guardrail_refusal(ft._handle_search_files({"pattern": "needle", **args}))
+
+
+def test_a_cron_search_without_a_path_is_not_refused_in_a_job_working_directory(home, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", str(home / "project"))
+    searched = []
+
+    def reached(task_id):
+        searched.append(task_id)
+        raise RuntimeError("the search was reached, which is all this test needs")
+
+    monkeypatch.setattr(ft, "_get_file_ops", reached)
+    assert not is_guardrail_refusal(ft._handle_search_files({"pattern": "needle"}))
+    assert searched
 
 
 def test_a_cron_search_of_a_directory_under_home_runs(home):
@@ -163,3 +222,19 @@ def test_a_cron_search_of_a_directory_under_home_runs(home):
 def test_a_search_of_home_outside_a_cron_session_is_not_refused(home, monkeypatch):
     monkeypatch.delenv("HERMES_CRON_SESSION")
     assert not is_guardrail_refusal(ft.search_tool("needle", path=str(home)))
+
+
+# ── a task whose paths are not this host's ───────────────────────────────────
+
+
+@pytest.mark.parametrize("backend", ["docker", "ssh", "modal"])
+def test_a_task_on_another_filesystem_is_left_alone(report, home, backend, monkeypatch):
+    monkeypatch.setattr(ftp, "_terminal_env_type_for_task", lambda task_id="default": backend)
+    assert guards.home_search_refusal("/", "task") is None
+    assert guards.home_search_refusal(str(home), "task") is None
+    assert guards.report_prompt_read_refusal(str(report), 1, 2000, "task") is None
+
+
+def test_the_same_calls_on_the_local_backend_are_refused(report, home):
+    assert is_guardrail_refusal(guards.home_search_refusal("/", "task"))
+    assert is_guardrail_refusal(guards.report_prompt_read_refusal(str(report), 1, 2000, "task"))

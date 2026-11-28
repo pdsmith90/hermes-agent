@@ -8,7 +8,9 @@ job's whole prompt section, tens of kilobytes, before the result.
 
 Both rules stood in the jobs' prompts and were ignored, so they are enforced
 here: the refusal is immediate, marked as a guardrail refusal (nothing failed),
-and names the call to make instead. Outside a cron session nothing changes.
+and names the call to make instead. Outside a cron session nothing changes, and
+a task on a container, remote or hosted backend is left alone: its paths name
+another filesystem than the one these checks read.
 """
 
 from __future__ import annotations
@@ -18,18 +20,25 @@ from pathlib import Path
 
 from agent.tool_result_classification import GUARDRAIL_REFUSAL_KEY
 
-# The length frames cron.scheduler.run_job stamps around a run's prompt and response
+# The frames cron.scheduler.run_job stamps around a finished run's prompt and response
 # (cron/scheduler_prompt.py). Restated, not imported: that module loads the scheduler.
-# tests/tools/test_cron_file_guards.py builds its documents from the writer's constants.
-_PROMPT_FRAME_RE = re.compile(r"(?m)^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n")
-_RESPONSE_FRAME_RE = re.compile(r"\*\*Response Characters:\*\* \d+\n## Response\n\n")
-_PROMPT_SEPARATOR = "\n\n"
+# tests/tools/test_cron_file_guards.py builds its documents with the writer's own code.
+_PROMPT_HEADING = "## Prompt\n\n"
+_PROMPT_FRAME_RE = re.compile(r"(?m)^\*\*Prompt Characters:\*\* \d+\n" + re.escape(_PROMPT_HEADING))
+_RESPONSE_FRAME_RE = re.compile(r"(?m)^\*\*Response Characters:\*\* (\d+)\n## Response\n\n")
+_RESPONSE_TERMINATOR = "\n"
 
 
 def _in_cron_session() -> bool:
     from gateway.session_context import get_session_env
     from utils import is_truthy_value
     return is_truthy_value(get_session_env("HERMES_CRON_SESSION", ""))
+
+
+def _on_this_host(task_id: str) -> bool:
+    from tools.environments.sandbox_scope import hosted_scope
+    from tools.file_tools_paths import _terminal_env_type_for_task
+    return hosted_scope() is None and _terminal_env_type_for_task(task_id) == "local"
 
 
 def _refusal(message: str) -> str:
@@ -39,28 +48,38 @@ def _refusal(message: str) -> str:
 
 def prompt_section_lines(document: str) -> tuple[int, int] | None:
     """``(first, response)``: the 1-based line where a run document's prompt section starts
-    and the line where its response section starts. ``None`` unless both length frames are
-    where the writer puts them, so a script-mode run, an unframed archive or a truncated
-    write is never guarded, and a heading quoted inside the prompt is never a boundary."""
-    prompt = _PROMPT_FRAME_RE.search(document)
-    if prompt is None:
-        return None
-    response = _RESPONSE_FRAME_RE.match(document, prompt.end() + int(prompt.group(1)) + len(_PROMPT_SEPARATOR))
+    and the line where its response section starts, or ``None`` when the document is not a
+    finished run the writer framed.
+
+    The response frame is the one whose stamped length runs exactly to the end of the
+    document, so a frame or heading quoted in the prompt or in the response is never the
+    boundary. The prompt's own stamp is not used: the stored prompt can be shorter than its
+    stamp, because secret-shaped text is masked after the count. The prompt frame must own
+    the document's first prompt heading. A script-mode run, a failed run (its prompt is
+    written without frames) and a document cut short have no such pair and are not guarded.
+    """
+    response = next((m for m in _RESPONSE_FRAME_RE.finditer(document)
+                     if m.end() + int(m.group(1)) + len(_RESPONSE_TERMINATOR) == len(document)), None)
     if response is None:
+        return None
+    prompt = _PROMPT_FRAME_RE.search(document, 0, response.start())
+    if prompt is None or document.find(_PROMPT_HEADING) != prompt.end() - len(_PROMPT_HEADING):
         return None
     return document.count("\n", 0, prompt.start()) + 1, document.count("\n", 0, response.start()) + 1
 
 
-def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int) -> str | None:
+def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int, task_id: str = "default") -> str | None:
     """Refusal for a cron ``read_file`` whose lines include a run document's prompt section."""
-    if not _in_cron_session():
+    if not _in_cron_session() or not _on_this_host(task_id):
         return None
     from hermes_constants import get_hermes_home
     try:
         path = Path(resolved_path).resolve()
         if path.suffix != ".md" or (get_hermes_home() / "cron" / "output").resolve() not in path.parents:
             return None
-        span = prompt_section_lines(path.read_text(encoding="utf-8", errors="replace"))
+        # newline="" keeps a bare carriage return from counting as a line: read_file counts "\n" only.
+        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            span = prompt_section_lines(handle.read())
     except (OSError, RuntimeError, ValueError):
         return None
     if span is None:
@@ -74,9 +93,9 @@ def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int) -> s
         f"limit={first - 1} for the header and the fact-store ledger.")
 
 
-def home_search_refusal(resolved_root: str) -> str | None:
+def home_search_refusal(resolved_root: str, task_id: str = "default") -> str | None:
     """Refusal for a cron ``search_files`` rooted at the home directory or above it."""
-    if not _in_cron_session():
+    if not _in_cron_session() or not _on_this_host(task_id):
         return None
     try:
         root, home = Path(resolved_root).resolve(), Path.home().resolve()
