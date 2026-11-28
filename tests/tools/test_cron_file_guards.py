@@ -146,6 +146,16 @@ def test_a_frame_quoted_in_the_response_loses_even_when_the_prompt_shrank_past_i
     assert guards.prompt_section_lines(document[:-len(LOST_TAIL + "\n")] + "\n") is None
 
 
+def test_a_quoted_frame_with_an_absurd_stamp_is_skipped_not_converted():
+    absurd = f"{_RESPONSE_FRAME}{'9' * 5000}\n{_RESPONSE_HEADING}quoted"
+    prompt = PROMPT + "\nthe writer ends a run with:\n" + absurd
+    # A stamp that puts the response inside the quoted frame's digits, as if the stored prompt had grown:
+    # nothing is at the stamped position and the quoted frame starts just before it.
+    short = prompt.index(absurd) + 100
+    document = run_document(prompt=prompt).replace(f"{_PROMPT_FRAME}{len(prompt)}", f"{_PROMPT_FRAME}{short}")
+    assert guards.prompt_section_lines(document) is None       # int() refuses a 5000-digit string
+
+
 def test_a_frame_quoted_at_the_end_of_the_prompt_loses_to_the_real_one():
     prompt = PROMPT + "\nthe writer ends a run with:\n" + _framed_response("an example").rstrip("\n")
     document = masked(run_document(prompt=prompt))

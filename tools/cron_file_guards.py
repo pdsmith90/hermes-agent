@@ -28,8 +28,10 @@ _PROMPT_SEPARATOR = "\n\n"
 _PROMPT_FRAME_RE = re.compile(r"(?m)^\*\*Prompt Characters:\*\* (\d+)\n" + re.escape(_PROMPT_HEADING))
 _RESPONSE_FRAME_RE = re.compile(r"(?m)^\*\*Response Characters:\*\* (\d+)\n## Response\n\n")
 _RESPONSE_TERMINATOR = "\n"
-# How far before its stamped position a response frame is still looked for (frame_before_stamp).
+# How far before its stamped position a response frame is still looked for (frame_before_stamp),
+# and the longest stamp taken for a length: twelve digits is a thousand gigabytes of response.
 _STAMP_SLACK = 1024
+_STAMP_DIGITS = 12
 
 
 def _in_cron_session() -> bool:
@@ -59,13 +61,15 @@ def frame_before_stamp(document: str, floor: int, stamped: int, frame_re: re.Pat
     inside the body an earlier one declares for itself is that frame's quotation and is
     skipped, so a frame quoted in the response never wins, however far the prompt shrank. Of
     the rest the last is taken: one quoted near the end of the prompt comes before the real
-    one. ``frame_re`` captures the stamped length as group 1. The cron reader of these
-    documents (cron/scheduler_prompt.py) calls this with its own pattern."""
+    one. ``frame_re`` captures the stamped length as group 1; a stamp too long to be a length
+    the writer counted is quoted text and is skipped, which also keeps ``int`` from raising on
+    it. The cron reader of these documents (cron/scheduler_prompt.py) calls this with its own
+    pattern."""
     found, body_end = None, floor
     for frame in frame_re.finditer(document, max(floor, stamped - _STAMP_SLACK)):
         if frame.start() >= stamped:
             break
-        if frame.start() >= body_end:
+        if frame.start() >= body_end and len(frame.group(1)) <= _STAMP_DIGITS:
             found, body_end = frame, frame.end() + int(frame.group(1))
     return found
 

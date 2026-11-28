@@ -259,3 +259,25 @@ def test_a_far_shrunk_prompt_does_not_let_a_quoted_frame_stand_in_for_the_answer
     os.utime(saved, (2, 2))
     prompt, injected = _inject_context_from(job, "Next task")
     assert not injected and prompt == "Next task"
+
+
+def test_an_absurd_quoted_stamp_does_not_break_the_next_run(cron_env, monkeypatch, cron_owner):
+    """A quoted frame whose stamp has thousands of digits: int() raises on it, and nothing between
+    the reader and prompt preparation catches a ValueError."""
+    import re
+    from cron.jobs import create_job, save_job_output, OUTPUT_DIR
+    from cron.scheduler_prompt import _inject_context_from
+
+    absurd = f"**Response Characters:** {'9' * 5000}\n## Response\n\nquoted"
+    job = create_job(prompt="The writer ends a run with:\n" + absurd, schedule="0 8 * * *", context_from="self")
+    success, archive, _final, error = _run_stub_job(monkeypatch, job, "ANSWER OF THE LAST RUN")
+    assert success, error
+    save_job_output(job["id"], archive)
+    saved = next((OUTPUT_DIR / job["id"]).glob("*.md"))
+    text = saved.read_text(encoding="utf-8")
+    frame = re.search(r"(?m)^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n", text)
+    # A stamp that puts the response inside the quoted frame's digits, as if the stored prompt had grown.
+    short = text.index(absurd) - frame.end() + 100
+    saved.write_text(text.replace(frame.group(0), frame.group(0).replace(frame.group(1), str(short))), encoding="utf-8")
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert not injected and prompt == "Next task"
