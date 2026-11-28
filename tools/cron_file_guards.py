@@ -53,14 +53,21 @@ def frame_before_stamp(document: str, floor: int, stamped: int, frame_re: re.Pat
     """The response frame of a run document whose stored prompt is shorter than its stamp.
 
     Secret-shaped text in a stored document can be masked after the writer counted it, so the
-    prompt ends a few characters before the stamp says and the response frame is not at
-    ``stamped``. It is then the last frame that starts in the ``_STAMP_SLACK`` characters before
-    ``stamped`` (never before ``floor``, the end of the prompt frame). A frame quoted in the
-    response starts after the real one, so it is past ``stamped`` and never a candidate; one
-    quoted near the end of the prompt starts before the real one and loses to it. The cron
-    reader of these documents (cron/scheduler_prompt.py) uses this with its own pattern."""
-    frames = [m for m in frame_re.finditer(document, max(floor, stamped - _STAMP_SLACK)) if m.start() < stamped]
-    return frames[-1] if frames else None
+    prompt ends before the stamp says and the response frame is not at ``stamped``. It is then
+    looked for among the frames that start in the ``_STAMP_SLACK`` characters before
+    ``stamped`` (never before ``floor``, the end of the prompt frame). A frame that starts
+    inside the body an earlier one declares for itself is that frame's quotation and is
+    skipped, so a frame quoted in the response never wins, however far the prompt shrank. Of
+    the rest the last is taken: one quoted near the end of the prompt comes before the real
+    one. ``frame_re`` captures the stamped length as group 1. The cron reader of these
+    documents (cron/scheduler_prompt.py) calls this with its own pattern."""
+    found, body_end = None, floor
+    for frame in frame_re.finditer(document, max(floor, stamped - _STAMP_SLACK)):
+        if frame.start() >= stamped:
+            break
+        if frame.start() >= body_end:
+            found, body_end = frame, frame.end() + int(frame.group(1))
+    return found
 
 
 def prompt_section_lines(document: str) -> tuple[int, int] | None:

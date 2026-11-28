@@ -124,6 +124,28 @@ def test_a_frame_quoted_in_the_response_is_not_the_boundary(stored):
     assert document.split("\n")[start - 1] == f"{_RESPONSE_FRAME}{len(response)}"
 
 
+LONG_TOKEN = "EXAMPLE_TOKEN=" + "a1B2" * 30
+QUOTING_RESPONSE = "Outer response introduction\n" + _framed_response("QUOTED INNER ANSWER").rstrip("\n")
+LOST_TAIL = "\nThis tail will be lost."
+
+
+def far_shrunk(document):
+    """A stored prompt 117 characters shorter than its stamp: more than a response frame's own length, so a
+    frame quoted at the top of the response starts before the stamped position."""
+    assert document.count(LONG_TOKEN) == 1
+    return document.replace(LONG_TOKEN, "EXAMPLE_TOKEN=***")
+
+
+def test_a_frame_quoted_in_the_response_loses_even_when_the_prompt_shrank_past_it():
+    response = QUOTING_RESPONSE + LOST_TAIL
+    document = far_shrunk(run_document(prompt=PROMPT + "\n" + LONG_TOKEN, response=response))
+    _first, start = guards.prompt_section_lines(document)
+    assert document.split("\n")[start - 1] == f"{_RESPONSE_FRAME}{len(response)}"
+    # Cut so that the quoted frame ends the document: the real frame no longer runs to the end and the
+    # quoted one must not stand in for it. Nothing is guarded then, and no result line is called prompt.
+    assert guards.prompt_section_lines(document[:-len(LOST_TAIL + "\n")] + "\n") is None
+
+
 def test_a_frame_quoted_at_the_end_of_the_prompt_loses_to_the_real_one():
     prompt = PROMPT + "\nthe writer ends a run with:\n" + _framed_response("an example").rstrip("\n")
     document = masked(run_document(prompt=prompt))

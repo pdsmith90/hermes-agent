@@ -229,3 +229,33 @@ def test_a_masked_prompt_does_not_let_a_truncated_response_promote_a_quoted_fram
     os.utime(saved, (2, 2))
     prompt, injected = _inject_context_from(job, "Next task")
     assert not injected and prompt == "Next task"
+
+
+def test_a_far_shrunk_prompt_does_not_let_a_quoted_frame_stand_in_for_the_answer(cron_env, monkeypatch, cron_owner):
+    """The stored prompt is 117 characters shorter than its stamp, more than a response frame's own
+    length, so a frame quoted at the top of the response starts before the stamped position."""
+    import os
+    from cron.jobs import create_job, save_job_output, OUTPUT_DIR
+    from cron.scheduler_prompt import _inject_context_from
+
+    token = "a1B2" * 30
+    quoted = "QUOTED INNER ANSWER"
+    suffix = "\nThis tail will be lost."
+    answer = f"Outer response introduction\n**Response Characters:** {len(quoted)}\n## Response\n\n{quoted}" + suffix
+    job = create_job(prompt=f"A report never prints EXAMPLE_TOKEN={token} or the like.",
+                     schedule="0 8 * * *", context_from="self")
+    success, archive, _final, error = _run_stub_job(monkeypatch, job, answer)
+    assert success, error
+    save_job_output(job["id"], archive)
+    saved = next((OUTPUT_DIR / job["id"]).glob("*.md"))
+    complete = saved.read_text(encoding="utf-8")
+    assert complete.count(token) == 1
+    complete = complete.replace(token, "***")
+    saved.write_text(complete, encoding="utf-8")
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert injected and "Outer response introduction" in prompt and suffix.strip() in prompt
+
+    saved.write_text(complete[:-len(suffix + "\n")] + "\n", encoding="utf-8")
+    os.utime(saved, (2, 2))
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert not injected and prompt == "Next task"
