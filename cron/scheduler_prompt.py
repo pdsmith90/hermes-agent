@@ -112,6 +112,11 @@ def _archive_answer(archive: str) -> str | None:
             and archive.find(_PROMPT_HEADING) == prompt_frame.end() - len(_PROMPT_HEADING)):
         response_start = prompt_frame.end() + int(prompt_frame.group(1)) + len(_PROMPT_SEPARATOR)
         frame = _RESPONSE_FRAME_RE.match(archive, response_start)
+        if frame is None:
+            # The stored prompt can be shorter than its stamp (secret-shaped text masked after
+            # the count); the frame then starts just before the stamped position, never after it.
+            from tools.cron_file_guards import frame_before_stamp
+            frame = frame_before_stamp(archive, prompt_frame.end(), response_start, _RESPONSE_FRAME_RE)
         tail = archive[frame.end():] if frame is not None else ""
         # A missing or truncated writer-owned boundary is unusable.
         if (frame is None or len(tail) != int(frame.group(1)) + len(_RESPONSE_TERMINATOR)

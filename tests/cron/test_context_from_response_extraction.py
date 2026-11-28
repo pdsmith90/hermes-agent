@@ -174,3 +174,58 @@ def test_truncated_outer_frame_cannot_promote_a_quoted_inner_frame(cron_env, mon
     prompt, injected = _inject_context_from(job, "Next task")
     assert injected and "OLDER COMPLETE ANSWER" in prompt
     assert "## Prompt" not in prompt
+
+
+SECRET_SHAPE, MASK = "EXAMPLE_API_KEY=<value>`", "EXAMPLE_API_KEY=***"
+
+
+def _mask_stored_prompt(job_id):
+    """Rewrite the stored run document the way secret-shaped prompt text is found masked on
+    disk: the text is shorter than the stamp the writer counted for it."""
+    from cron.jobs import OUTPUT_DIR
+    saved = next((OUTPUT_DIR / job_id).glob("*.md"))
+    text = saved.read_text(encoding="utf-8")
+    assert text.count(SECRET_SHAPE) == 1
+    saved.write_text(text.replace(SECRET_SHAPE, MASK), encoding="utf-8")
+    return saved
+
+
+def test_a_prompt_masked_after_the_stamp_still_hands_its_answer_on(cron_env, monkeypatch, cron_owner):
+    from cron.jobs import create_job, save_job_output
+    from cron.scheduler_prompt import _inject_context_from
+
+    job = create_job(prompt=f"Never print a line shaped like `{SECRET_SHAPE} in a report.\n"
+                            "**Response Characters:** 4\n## Response\n\nbody",
+                     schedule="0 8 * * *", context_from="self")
+    success, archive, _final, error = _run_stub_job(monkeypatch, job, "ANSWER OF THE LAST RUN")
+    assert success, error
+    save_job_output(job["id"], archive)
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert injected and "ANSWER OF THE LAST RUN" in prompt
+
+    _mask_stored_prompt(job["id"])
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert injected and "ANSWER OF THE LAST RUN" in prompt
+    assert "Never print" not in prompt and "body" not in prompt.replace("Next task", "")
+
+
+def test_a_masked_prompt_does_not_let_a_truncated_response_promote_a_quoted_frame(cron_env, monkeypatch, cron_owner):
+    import os
+    from cron.jobs import create_job, save_job_output
+    from cron.scheduler_prompt import _inject_context_from
+
+    quoted = "QUOTED INNER ANSWER"
+    suffix = "\nThis tail will be lost."
+    answer = f"Outer response introduction\n**Response Characters:** {len(quoted)}\n## Response\n\n{quoted}" + suffix
+    job = create_job(prompt=f"Never print a line shaped like `{SECRET_SHAPE} in a report.",
+                     schedule="0 8 * * *", context_from="self")
+    success, archive, _final, error = _run_stub_job(monkeypatch, job, answer)
+    assert success, error
+    save_job_output(job["id"], archive)
+    saved = _mask_stored_prompt(job["id"])
+    complete = saved.read_text(encoding="utf-8")
+    # The quoted inner frame now reaches the end of the document exactly.
+    saved.write_text(complete[:-len(suffix + "\n")] + "\n", encoding="utf-8")
+    os.utime(saved, (2, 2))
+    prompt, injected = _inject_context_from(job, "Next task")
+    assert not injected and prompt == "Next task"

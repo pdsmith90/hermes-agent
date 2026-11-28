@@ -86,32 +86,62 @@ def _span(path):
 # ── where the prompt section is ──────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("document", [run_document(), masked(run_document())], ids=["as-stamped", "masked-after-the-stamp"])
-def test_the_prompt_section_runs_from_its_frame_to_the_frame_that_ends_the_document(document):
+def cut_short(document):
+    return document[:-5]
+
+
+def wrong_response_stamp(document):
+    return document.replace(f"{_RESPONSE_FRAME}{len(RESPONSE)}", f"{_RESPONSE_FRAME}{len(RESPONSE) + 2}")
+
+
+STORED_FORMS = {
+    "as-stamped": lambda d: d,
+    "prompt-masked-after-the-stamp": masked,
+    "response-cut-short": cut_short,
+    "response-stamp-wrong": wrong_response_stamp,
+}
+
+
+@pytest.mark.parametrize("stored", STORED_FORMS.values(), ids=STORED_FORMS.keys())
+def test_the_prompt_section_runs_from_its_frame_to_the_response_frame(stored):
+    document = stored(run_document())
     first, response = guards.prompt_section_lines(document)
     lines = document.split("\n")
     assert lines[first - 1] == f"{_PROMPT_FRAME}{len(PROMPT)}" and lines[first] == _PROMPT_HEADING.strip()
-    assert lines[response - 1] == f"{_RESPONSE_FRAME}{len(RESPONSE)}"
+    assert lines[response - 1].startswith(_RESPONSE_FRAME) and lines[response] == "## Response"
+    assert "fid=5 answered." in "\n".join(lines[response:]) or stored is not STORED_FORMS["as-stamped"]
     # The prompt quotes the heading and a whole response frame; neither is the boundary.
     assert "also quoted" in "\n".join(lines[first - 1:response - 1])
     assert "\n".join(lines[:first - 1]).endswith(LEDGER)
 
 
-def test_a_frame_quoted_in_the_response_is_not_the_boundary():
-    response = RESPONSE + "\nThe writer stamps:\n" + _framed_response("x")
-    document = run_document(response=response)
+@pytest.mark.parametrize("stored", [lambda d: d, masked, lambda d: d[:-9] + "\n"],
+                         ids=["as-stamped", "prompt-masked", "cut-so-the-quoted-frame-ends-the-document"])
+def test_a_frame_quoted_in_the_response_is_not_the_boundary(stored):
+    response = RESPONSE + "\nThe writer stamps:\n" + _framed_response("x" * 8)
+    document = stored(run_document(response=response))
     _first, start = guards.prompt_section_lines(document)
     assert document.split("\n")[start - 1] == f"{_RESPONSE_FRAME}{len(response)}"
+
+
+def test_a_frame_quoted_at_the_end_of_the_prompt_loses_to_the_real_one():
+    prompt = PROMPT + "\nthe writer ends a run with:\n" + _framed_response("an example").rstrip("\n")
+    document = masked(run_document(prompt=prompt))
+    _first, start = guards.prompt_section_lines(document)
+    assert document.split("\n")[start - 1] == f"{_RESPONSE_FRAME}{len(RESPONSE)}"
 
 
 @pytest.mark.parametrize("document", [
     SCRIPT_RUN,
     failed_run_document(),
     "# Cron Job: old\n\n## Prompt\n\nunframed prompt\n\n## Response\n\nunframed answer\n",
-    run_document()[:-5],                                                     # cut short: the stamp overruns
-    run_document().replace(f"{_RESPONSE_FRAME}{len(RESPONSE)}", f"{_RESPONSE_FRAME}{len(RESPONSE) + 2}"),
     run_document(ledger=LEDGER + "\n" + _PROMPT_HEADING + "a heading the frame does not own\n"),
-], ids=["script-run", "failed-run", "unframed", "cut-short", "wrong-response-stamp", "foreign-first-heading"])
+    run_document().replace(f"{_PROMPT_FRAME}{len(PROMPT)}", f"{_PROMPT_FRAME}{len(PROMPT) - 3}"),    # the prompt grew
+    run_document().replace(f"{_PROMPT_FRAME}{len(PROMPT)}", f"{_PROMPT_FRAME}{len(PROMPT) + 5000}"),
+    run_document().split(_RESPONSE_FRAME + str(len(RESPONSE)))[0],                              # no response frame
+    cut_short(masked(run_document())),      # away from its stamped position a frame must run to the end
+], ids=["script-run", "failed-run", "unframed", "foreign-first-heading", "stamp-too-small", "stamp-far-too-large",
+        "no-response-frame", "prompt-masked-and-response-cut-short"])
 def test_a_document_that_is_not_a_framed_finished_run_is_not_guarded(document):
     assert guards.prompt_section_lines(document) is None
 
@@ -233,6 +263,18 @@ def test_a_task_on_another_filesystem_is_left_alone(report, home, backend, monke
     assert guards.home_search_refusal("/", "task") is None
     assert guards.home_search_refusal(str(home), "task") is None
     assert guards.report_prompt_read_refusal(str(report), 1, 2000, "task") is None
+
+
+def test_a_hosted_task_is_left_alone(report, home, monkeypatch):
+    from tools.environments import sandbox_scope
+    monkeypatch.setattr(sandbox_scope, "hosted_scope", lambda: object())
+    assert guards.home_search_refusal(str(home), "task") is None
+    assert guards.report_prompt_read_refusal(str(report), 1, 2000, "task") is None
+
+
+def test_a_backend_name_with_stray_whitespace_is_still_local(report, home, monkeypatch):
+    monkeypatch.setattr(ftp, "_terminal_env_type_for_task", lambda task_id="default": "local ")
+    assert is_guardrail_refusal(guards.home_search_refusal(str(home), "task"))
 
 
 def test_the_same_calls_on_the_local_backend_are_refused(report, home):

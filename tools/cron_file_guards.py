@@ -24,9 +24,12 @@ from agent.tool_result_classification import GUARDRAIL_REFUSAL_KEY
 # (cron/scheduler_prompt.py). Restated, not imported: that module loads the scheduler.
 # tests/tools/test_cron_file_guards.py builds its documents with the writer's own code.
 _PROMPT_HEADING = "## Prompt\n\n"
-_PROMPT_FRAME_RE = re.compile(r"(?m)^\*\*Prompt Characters:\*\* \d+\n" + re.escape(_PROMPT_HEADING))
+_PROMPT_SEPARATOR = "\n\n"
+_PROMPT_FRAME_RE = re.compile(r"(?m)^\*\*Prompt Characters:\*\* (\d+)\n" + re.escape(_PROMPT_HEADING))
 _RESPONSE_FRAME_RE = re.compile(r"(?m)^\*\*Response Characters:\*\* (\d+)\n## Response\n\n")
 _RESPONSE_TERMINATOR = "\n"
+# How far before its stamped position a response frame is still looked for (frame_before_stamp).
+_STAMP_SLACK = 1024
 
 
 def _in_cron_session() -> bool:
@@ -38,7 +41,7 @@ def _in_cron_session() -> bool:
 def _on_this_host(task_id: str) -> bool:
     from tools.environments.sandbox_scope import hosted_scope
     from tools.file_tools_paths import _terminal_env_type_for_task
-    return hosted_scope() is None and _terminal_env_type_for_task(task_id) == "local"
+    return hosted_scope() is None and _terminal_env_type_for_task(task_id).strip() == "local"
 
 
 def _refusal(message: str) -> str:
@@ -46,25 +49,42 @@ def _refusal(message: str) -> str:
     return tool_error(message, **{GUARDRAIL_REFUSAL_KEY: True})
 
 
+def frame_before_stamp(document: str, floor: int, stamped: int, frame_re: re.Pattern) -> re.Match | None:
+    """The response frame of a run document whose stored prompt is shorter than its stamp.
+
+    Secret-shaped text in a stored document can be masked after the writer counted it, so the
+    prompt ends a few characters before the stamp says and the response frame is not at
+    ``stamped``. It is then the last frame that starts in the ``_STAMP_SLACK`` characters before
+    ``stamped`` (never before ``floor``, the end of the prompt frame). A frame quoted in the
+    response starts after the real one, so it is past ``stamped`` and never a candidate; one
+    quoted near the end of the prompt starts before the real one and loses to it. The cron
+    reader of these documents (cron/scheduler_prompt.py) uses this with its own pattern."""
+    frames = [m for m in frame_re.finditer(document, max(floor, stamped - _STAMP_SLACK)) if m.start() < stamped]
+    return frames[-1] if frames else None
+
+
 def prompt_section_lines(document: str) -> tuple[int, int] | None:
     """``(first, response)``: the 1-based line where a run document's prompt section starts
     and the line where its response section starts, or ``None`` when the document is not a
     finished run the writer framed.
 
-    The response frame is the one whose stamped length runs exactly to the end of the
-    document, so a frame or heading quoted in the prompt or in the response is never the
-    boundary. The prompt's own stamp is not used: the stored prompt can be shorter than its
-    stamp, because secret-shaped text is masked after the count. The prompt frame must own
-    the document's first prompt heading. A script-mode run, a failed run (its prompt is
-    written without frames) and a document cut short have no such pair and are not guarded.
+    The response frame is where the prompt's stamp puts it, whatever became of the response
+    after it. When the stored prompt is shorter than its stamp the frame is found just before
+    that position (``frame_before_stamp``) and believed only if its own stamp runs exactly to
+    the end of the document, as the cron reader requires too: a frame quoted in the prompt
+    fails that. The prompt frame must own the document's first prompt heading. A script-mode
+    run and a failed run (its prompt is written without frames) have no such pair and are not
+    guarded.
     """
-    response = next((m for m in _RESPONSE_FRAME_RE.finditer(document)
-                     if m.end() + int(m.group(1)) + len(_RESPONSE_TERMINATOR) == len(document)), None)
-    if response is None:
-        return None
-    prompt = _PROMPT_FRAME_RE.search(document, 0, response.start())
+    prompt = _PROMPT_FRAME_RE.search(document)
     if prompt is None or document.find(_PROMPT_HEADING) != prompt.end() - len(_PROMPT_HEADING):
         return None
+    stamped = prompt.end() + int(prompt.group(1)) + len(_PROMPT_SEPARATOR)
+    response = _RESPONSE_FRAME_RE.match(document, stamped)
+    if response is None:
+        response = frame_before_stamp(document, prompt.end(), stamped, _RESPONSE_FRAME_RE)
+        if response is None or response.end() + int(response.group(1)) + len(_RESPONSE_TERMINATOR) != len(document):
+            return None
     return document.count("\n", 0, prompt.start()) + 1, document.count("\n", 0, response.start()) + 1
 
 
