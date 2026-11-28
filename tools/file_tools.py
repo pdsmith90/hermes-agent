@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from agent.tool_result_classification import GUARDRAIL_REFUSAL_KEY
 from tools.binary_extensions import has_binary_extension
+from tools.cron_file_guards import home_search_refusal, report_prompt_read_refusal
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
@@ -682,6 +683,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         block_error = get_read_block_error(str(_resolved))
         if block_error:
             return tool_error(block_error)
+        cron_refusal = report_prompt_read_refusal(str(_resolved), offset, limit)
+        if cron_refusal:
+            return cron_refusal
 
         extracted = _read_extracted_document(path, _resolved, offset, limit, task_id)
         if extracted is not None:
@@ -1122,6 +1126,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         block_error = get_read_block_error(resolved_search_path)
         if block_error:
             return tool_error(block_error)
+        cron_refusal = home_search_refusal(resolved_search_path)
+        if cron_refusal:
+            return cron_refusal
 
         # A missing search root costs two shells (search + parent listing for
         # "Similar paths"); cache the miss so a retry skips both.
