@@ -13,7 +13,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -181,11 +181,11 @@ def _query_shape(query: str) -> str:
 
 def _search_meta(
     shape: str,
-    results: "list[dict]",
+    results: list[dict],
     reranked: bool,
-    dense_raw: "dict[int, float]",
+    dense_raw: dict[int, float],
     top_ce: float = 0.0,
-    ce_per_row: "list[float] | None" = None,
+    ce_per_row: list[float] | None = None,
 ) -> dict:
     """Per-QUERY confidence signals for the abstention gate (Track 2).
 
@@ -338,7 +338,7 @@ _ABSTAIN_FLOOR_DEFAULT = 0.031
 ABSTAIN_FLOOR = _env_float("HERMES_ABSTAIN_FLOOR", _ABSTAIN_FLOOR_DEFAULT)
 
 
-def no_confident_match(meta: dict, floor: "float | None" = None) -> "dict | None":
+def no_confident_match(meta: dict, floor: float | None = None) -> dict | None:
     """The abstention verdict for a search, or None to make no claim.
 
     None means "say nothing", and it covers three distinct situations that all
@@ -403,10 +403,10 @@ def _is_question(query: str) -> bool:
 
 def no_entailed_answer(
     query: str,
-    results: "list[dict]",
+    results: list[dict],
     meta: dict,
-    url: "str | None" = None,
-) -> "dict | None":
+    url: str | None = None,
+) -> dict | None:
     """The second abstention leg: the rows are on topic but do not answer it.
 
     Composes with no_confident_match rather than replacing it. A door wanting
@@ -820,7 +820,7 @@ class FactRetriever:
         category: str | None,
         min_trust: float,
         k: int,
-    ) -> "tuple[list[dict], dict[int, float]]":
+    ) -> tuple[list[dict], dict[int, float]]:
         """Top-*k* facts by embedding cosine, plus the raw cosine of each.
 
         ([], {}) on ANY failure — no vectors stored, no numpy, the embedding
@@ -1284,7 +1284,7 @@ class FactRetriever:
 
     def _score_facts_by_vector(
         self,
-        target_vec: "np.ndarray",
+        target_vec: np.ndarray,
         category: str | None = None,
         limit: int = 10,
     ) -> list[dict]:
@@ -1495,14 +1495,14 @@ class FactRetriever:
         try:
             if isinstance(timestamp_str, str):
                 # Parse ISO format timestamp from SQLite
-                ts = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+                ts = datetime.fromisoformat(timestamp_str)
             else:
                 ts = timestamp_str
 
             if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.replace(tzinfo=UTC)
 
-            age_days = (datetime.now(timezone.utc) - ts).total_seconds() / 86400
+            age_days = (datetime.now(UTC) - ts).total_seconds() / 86400
             if age_days < 0:
                 return 1.0
 
