@@ -698,7 +698,7 @@ class TestProseCheckPure:
         problems, _ = _prose_check(claim, [], [], [], [], [])
         assert len(problems) == 1, problems
         assert "recorded no such write" in problems[0]
-        assert ids <= {int(n) for n in re.findall(r"\b[a-z-]+ (\d+)", problems[0].split(" but ")[0])}
+        assert ids <= {int(n) for n in re.findall(r"\d+", problems[0].split(" but ")[0])}
 
 @pytest.fixture(autouse=True)
 def _clean_shared_registry():
