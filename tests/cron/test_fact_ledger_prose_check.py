@@ -688,6 +688,29 @@ class TestProseCheckPure:
                                    job_name="dream-and-promote")
         assert problems == [], problems
 
+    def test_a_queued_under_fid_pointer_is_a_cross_reference(self):
+        # 2026-12-03 review of the "as"/"by" pointer rule: the daily-review sentence with another
+        # cross-reference word ("under") was still read as a phantom write of 5176. The = token decides;
+        # the intro word is only a hint, so the same sentence must pass.
+        resp = ("**ACTIVITY: stored fid=5209**\n\n"
+                "Updated fid=1208 with this recurrence.\n\n"
+                "| Action | Fid | Detail |\n|--------|-----|--------|\n"
+                "| add | 5209 | ACTIVITY 2026-12-02 rollup |\n"
+                "| update | 1208 | Telegram lesson + Dec 2 recurrence |\n\n"
+                "No promote-candidate nominations — existing candidates (fids 918, 820, 1208) already tagged. "
+                "No new open questions — LightRAG contention investigation is ongoing work tracked to fid=1161; "
+                "jstars2026 review status queued under fid=5176.")
+        problems, notes = _prose_check(resp, _rows(5209), [], _rows(1208), [], [], job_name="daily-review")
+        assert problems == [], problems
+        assert notes == []
+
+    def test_a_promotion_arrow_into_a_category_fid_is_not_a_claim(self):
+        # Accepted trade from the 2026-12-03 arrow guard: a category word followed by "fid N" names what
+        # the promotion points AT, so "promoted 1234 → lesson fid 8888" is a pointer into 8888, not a
+        # write of 1234. The store row for 8888 keeps the target named; nothing claims 1234.
+        problems, _ = _prose_check("Promoted 1234 → lesson fid 8888.", [], [], _rows(8888), [], [])
+        assert problems == [], problems
+
     @pytest.mark.parametrize("claim, ids", [
         ("stored as fid 5231", {5231}),
         ("promoted 1234 → lesson", {1234}),

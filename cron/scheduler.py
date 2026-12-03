@@ -2938,12 +2938,14 @@ _PROSE_BARE_LIST = r"\d{3,6}(?!\d|-\d)(?:\s*[,/]\s*\d{3,6}(?!\d|-\d))*"
 # "Updated fid 3936 to reference fid 4005" and "Updated 3936 to reference fid 4005" both claim 3936.
 _PROSE_DERIVED_NOUNS = r"(?:cop(?:y|ies)|versions?|summar(?:y|ies)|digests?|synthes[ie]s|paraphrases?|rewrites?|excerpts?)"
 _PROSE_REFERENCE = r"(?<![\w-])(?:to\s+(?:reference|cite|point\s+(?:at|to))|referencing|citing|pointing\s+(?:at|to))\b"
-# "queued as fid=5176", "tracked by fid=1161": a fid written with an explicit separator and introduced by
-# "as"/"by" is a POINTER to a fact that already exists, not a write this run made (2026-12-03 daily-review,
-# cron review: 5176 was an open question an earlier run created, the same sentence opens "No new open
-# questions", and the report's own fact table names only 5209/1208). Only the =/:/# token is a pointer; the
-# plain form stays a claim — "The earlier paper is stored as fid 1335" (2026-10-08 doc-paper-ingest).
-_PROSE_FID_POINTER = r"(?<![\w-])(?:as|by)\s+(?:fids?|fact_ids?|facts?)\s*[=:#]"
+# "queued as fid=5176", "queued under fid=5176", "tracked by fid=1161", "tracked to fid=1161": a fid written
+# with an explicit separator and introduced by a cross-reference word ("as"/"by"/"under"/"with"/"to"/"at")
+# is a POINTER to a fact that already exists, not a write this run made (2026-12-03 daily-review, cron
+# review: 5176 was an open question an earlier run created, the same sentence opens "No new open questions",
+# and the report's own fact table names only 5209/1208). Only the =/:/# token is a pointer; the plain form
+# stays a claim — "The earlier paper is stored as fid 1335" (2026-10-08 doc-paper-ingest) and "queued under
+# fid 5176" with no separator.
+_PROSE_FID_POINTER = r"(?<![\w-])(?:as|by|under|with|to|at)\s+(?:fids?|fact_ids?|facts?)\s*[=:#]"
 # "merged to main", "merged into pds": a verb followed by a branch name is a git merge, not a store write.
 # "GRACE-Spline gapfill (merged to main, fid 4446)" (2026-11-06 consolidate-synthesize, cron review #260)
 # repeated a fact's title and was read as the claim "merged 4446". "merged into fid 4446" stays a claim.
