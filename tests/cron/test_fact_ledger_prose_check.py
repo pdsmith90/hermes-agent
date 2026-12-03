@@ -283,6 +283,32 @@ class TestProseCheckPure:
         problems, _ = _prose_check(resp, [], [], [], [], [], job_name="memory-verify")
         assert problems == []
 
+    @pytest.mark.parametrize("value", [
+        "context budget evolution (16384→65536)",
+        "context budget saga (16384→65536, parallel 1→4→2)",
+    ])
+    def test_a_tight_number_range_in_a_parenthesis_is_a_value_not_an_id(self, value):
+        # 2026-12-02 consolidate-synthesize, word for word: the pepperocr-vl synthesis and the report's
+        # "strongest new insight" line both carried "(16384→65536)" and were read as the claim
+        # "→ 16384"; the run wrote fid 5180 and nothing else.
+        resp = f"Stored fid=5180 covering deployment, orphan recovery, {value}, failure resolutions."
+        problems, _ = _prose_check(resp, _rows(5180), [], [], [], [], job_name="consolidate-synthesize")
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("claim, ids", [
+        ("promoted 1317→5057", {1317}),                      # tight, but outside a parenthesis
+        ("the duplicate (4440 → 4441) was merged", {4440}),  # spaced: an id pair
+        ("the duplicates (4900 → 4901, 4902 → 4903)", {4900, 4902}),
+        ("handled (fids 4690→4827)", {4690}),                # a fid token inside the parenthesis
+        ("then merged (4440→4441)", {4440}),                 # a claim verb leads into it
+        ("Stored fid 6001 after the sweep.", {6001}),        # a plain phantom claim
+    ])
+    def test_a_value_parenthesis_does_not_excuse_a_write_claim(self, claim, ids):
+        problems, _ = _prose_check(claim, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        for fid in ids:
+            assert str(fid) in problems[0], problems
+
     @pytest.mark.parametrize("claim", ["fid 194 → merged", "fact 194 -> demoted", "3381 → 3391 superseded",
                                        "fid 3381, 3391 → merged"])
     def test_a_named_fid_beside_an_arrow_is_still_a_claim(self, claim):
@@ -329,6 +355,20 @@ class TestProseCheckPure:
     def test_a_claim_outside_quotes_is_still_a_claim(self, claim):
         problems, _ = _prose_check(claim, [], [], [], [], [])
         assert len(problems) == 1 and "3631" in problems[0]
+
+    def test_a_bracketed_fid_marker_is_a_tag_not_a_claim(self):
+        # 2026-12-02 dream-and-promote, word for word: the report read one of the prompt's own
+        # "[promoted fid=N]" markers back out of MEMORY.md and was flagged for "promoted 956"; the run
+        # created 5181/5182 and updated 968, 2829, 3179.
+        resp = ('**promoted-tag restored**: fid 968 (max_tokens-vs-reasoning-budget trap) — was in '
+                'MEMORY.md with `[promoted fid=956]` marker but missing the "promoted" tag; restored.')
+        problems, _ = _prose_check(resp, [], [], _rows(968), [], [], job_name="dream-and-promote")
+        assert problems == [], problems
+
+    def test_a_claim_beside_a_bracketed_marker_is_still_a_claim(self):
+        problems, _ = _prose_check("Restored the tag for `[promoted fid=956]`; stored fid 1234.",
+                                   [], [], [], [], [])
+        assert len(problems) == 1 and "1234" in problems[0] and "956" not in problems[0], problems
 
     def test_an_unclosed_quote_does_not_hide_the_rest_of_the_report(self):
         # a lone " (inches, a typo) must not blank the lines after it

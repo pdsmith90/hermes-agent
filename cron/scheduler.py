@@ -2984,6 +2984,14 @@ _PROSE_OTHER_SESSION = re.compile(
 # so a verb BEFORE the quotation still cannot reach a fid after it); capped at 300 chars and one line so
 # a lone " (inches, a typo) cannot hide the rest of a report. The "named" test reads the original text.
 _PROSE_QUOTED = re.compile(r"\"[^\"\n]{1,300}\"|“[^“”\n]{1,300}”")
+# A bracketed fid marker names a fact as a TAG, not a write: dream-and-promote's own prompt defines
+# "[promoted fid=N]" for the entry it writes into MEMORY.md, and its report read one back out of the
+# file — "was in MEMORY.md with `[promoted fid=956]` marker but missing the promoted tag" (2026-12-02,
+# cron review) — which the verb rule read as the claim "promoted 956"; that run wrote 5181/5182 and
+# updated 968, 2829, 3179. Emptied like a quotation ("" still stops a verb's gap), and only a short
+# single-line bracket carrying a fid token, so a markdown link's text and a plain [aside] are untouched.
+_PROSE_BRACKET_TAG = re.compile(
+    r"\[[^\[\]\n]{0,60}?\bfids?\s*[=:#]?\s*\d{1,6}[^\[\]\n]{0,40}?\]", re.IGNORECASE)
 # A number right after a math operator is a value, not a fid: "N=128→0.361" (2026-10-14 memory-verify)
 # quoted a degree sweep and was read as the claim "→ 128". Not < or >: the ">" of a "->" arrow, or a
 # "> " blockquote, may stand right before a real id.
@@ -3187,6 +3195,31 @@ _PROSE_UNIT_CHANGE = re.compile(
     r"(?<![\w./-])(?<!fid\s)(?<!fids\s)(?<!fid=)(?<!fact\s)"
     r"\d{1,6}\s*(?:→|->)\s*\d{1,6}\s*"
     r"(?:(?:chars?|characters?|tokens?|bytes?|lines?|ms|s|[KMG]i?B)(?![\w])|%)", re.IGNORECASE)
+# "context budget evolution (16384→65536)" (2026-12-02 consolidate-synthesize): a parenthesis that names
+# no fid and no write verb holds a VALUE annotation — a budget, a size, a throughput — so a number range
+# written tight (no spaces around the arrow) inside it is prose, not an id pair. The run wrote fid 5180
+# and nothing else, and both its "(16384→65536)" and "(16384→65536, parallel 1→4→2)" were read as the
+# claim "→ 16384". Reports write an id pair with spaces ("(4440 → 4441)"), or name the facts or a
+# category inside the parenthesis ("(fids 4690→4827)", "(fid 4690 → LESSON 4827)"), or lead into it with
+# a claim verb ("were merged (4440 → 4441)"): each of those stays a claim. A tight range OUTSIDE a
+# parenthesis also stays one, so the rule errs toward keeping a claim.
+_PROSE_TIGHT_RANGE = re.compile(r"(?<![\w./-])(?<!\d,)\d{1,6}(?:(?:→|->)\d{1,6})+(?!\d|\.\d)")
+_PROSE_VALUE_PAREN = re.compile(r"\(([^()\n]{1,80})\)")
+_PROSE_PAREN_NAMES_ID = re.compile(rf"\bfids?\b|\b(?:{_PROSE_CLAIM_VERBS})\b", re.IGNORECASE)
+
+
+def _blank_value_parens(text: str) -> str:
+    """Blank the tight number ranges inside a parenthesis that names no fid and no write verb, so the
+    arrow rule reads "(16384→65536)" as a value change instead of the claim "→ 16384"."""
+    def _blank(m: re.Match) -> str:
+        inner = m.group(1)
+        if _PROSE_PAREN_NAMES_ID.search(inner) or _PROSE_VERB_INTO_PAREN.search(text[:m.start()]):
+            return m.group(0)
+        return "(" + _PROSE_TIGHT_RANGE.sub(" ", inner) + ")"
+
+    return _PROSE_VALUE_PAREN.sub(_blank, text)
+
+
 # Jobs whose report is ABOUT other jobs' writes: their claim verbs name facts they never touched.
 _PROSE_CHECK_REPORTERS = frozenset({"morning-briefing"})
 
@@ -3223,9 +3256,9 @@ def _prose_check(response: str, created, created_gone, updated, removed, feedbac
                      + (" …" if len(quiet_updates) > 8 else ""))
     if job_name not in _PROSE_CHECK_REPORTERS:
         claimed = {}
-        unquoted = _PROSE_QUOTED.sub('""', text)  # an empty quotation still stops a verb's gap
+        unquoted = _PROSE_QUOTED.sub('""', _PROSE_BRACKET_TAG.sub('""', text))  # an emptied tag, like a quotation, stops a verb's gap
         unchained = _PROSE_UNIT_CHANGE.sub(" ", _PROSE_SETTING_CHANGE.sub(" ", _PROSE_AUTHOR_YEAR.sub(
-            " ", _blank_lineage_pairs(_PROSE_ID_CHAIN.sub(" ", unquoted)))))
+            " ", _blank_lineage_pairs(_blank_value_parens(_PROSE_ID_CHAIN.sub(" ", unquoted))))))
         other_session = [s.span() for s in _PROSE_OTHER_SESSION.finditer(unquoted)]
         negated_verbs = {m.end(): m.group("neg_verb").lower() for m in _PROSE_NEGATED_CLAUSE.finditer(unquoted)}
         for rx in (_PROSE_CLAIM_BEFORE, _PROSE_CLAIM_COLON, _PROSE_CLAIM_AFTER):
