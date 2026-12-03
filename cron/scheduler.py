@@ -2938,6 +2938,12 @@ _PROSE_BARE_LIST = r"\d{3,6}(?!\d|-\d)(?:\s*[,/]\s*\d{3,6}(?!\d|-\d))*"
 # "Updated fid 3936 to reference fid 4005" and "Updated 3936 to reference fid 4005" both claim 3936.
 _PROSE_DERIVED_NOUNS = r"(?:cop(?:y|ies)|versions?|summar(?:y|ies)|digests?|synthes[ie]s|paraphrases?|rewrites?|excerpts?)"
 _PROSE_REFERENCE = r"(?<![\w-])(?:to\s+(?:reference|cite|point\s+(?:at|to))|referencing|citing|pointing\s+(?:at|to))\b"
+# "queued as fid=5176", "tracked by fid=1161": a fid written with an explicit separator and introduced by
+# "as"/"by" is a POINTER to a fact that already exists, not a write this run made (2026-12-03 daily-review,
+# cron review: 5176 was an open question an earlier run created, the same sentence opens "No new open
+# questions", and the report's own fact table names only 5209/1208). Only the =/:/# token is a pointer; the
+# plain form stays a claim — "The earlier paper is stored as fid 1335" (2026-10-08 doc-paper-ingest).
+_PROSE_FID_POINTER = r"(?<![\w-])(?:as|by)\s+(?:fids?|fact_ids?|facts?)\s*[=:#]"
 # "merged to main", "merged into pds": a verb followed by a branch name is a git merge, not a store write.
 # "GRACE-Spline gapfill (merged to main, fid 4446)" (2026-11-06 consolidate-synthesize, cron review #260)
 # repeated a fact's title and was read as the claim "merged 4446". "merged into fid 4446" stays a claim.
@@ -2949,7 +2955,7 @@ _PROSE_CLAIM_BEFORE = re.compile(
     rf"(?!\s+{_PROSE_DERIVED_NOUNS}\s+of\b)"
     rf"(?!\s+(?:to|into|onto)\s+{_PROSE_BRANCHES}\b)"
     rf"(?![\s:*_—–-]*(?:none|no|nothing|not)\b)"
-    rf"(?:(?!{_PROSE_REFERENCE}\s+(?:{_PROSE_FID_TOKEN})?\d)[^.\n\"“”]){{0,25}}?"
+    rf"(?:(?!{_PROSE_REFERENCE}\s+(?:{_PROSE_FID_TOKEN})?\d)(?!{_PROSE_FID_POINTER})[^.\n\"“”]){{0,25}}?"
     rf"(?:{_PROSE_FID_TOKEN}(?P<ids>{_PROSE_ID_LIST})"
     rf"|(?<![\w./-])(?P<bare>\d{{3,6}}(?!\d|-\d)(?:\s*(?:[,/]|and|&)\s*\d{{3,6}}(?!\d|-\d))*)(?=\s+{_PROSE_REFERENCE}))",
     re.IGNORECASE)
@@ -3011,6 +3017,11 @@ _PROSE_ARROW_TARGET = (
     r"partially[- ]confirmed|inconclusive|superseded|retired|parked|resolved|designed?|archived|invalidated|"
     r"attempted(?:-once)?|blocked-local|tagged|helpful|unhelpful|substituted|memory-entry|synthesis|lesson|"
     r"project|paper|activity|open-question|hypothesis|tool|general|outage|user_pref)\b"
+    # "fid 5212 → project fid 4917" (2026-12-03 dream-and-promote, cron review) is a provenance chain read
+    # inside a parenthesis: the arrow names the fact the hypothesis came FROM, and its target is a fid
+    # REFERENCE — a category word plus "fid N". A category word with no fid after it still reads as a
+    # promotion result ("promoted 3381 → memory-entry 3391"), which stays a claim.
+    rf"(?!\s+(?:fids?|fact_ids?|facts?)\s*[=:#]?\s*\d)"
 )
 # "3274/3275/3276 → researched", "fid 3273 -> demoted": ids right before an arrow into a write's result
 # (?<!\d,): "10,542→185" is a count with a thousands separator, not the id 542 (2026-11-13 memory-verify,

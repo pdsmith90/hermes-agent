@@ -661,6 +661,45 @@ class TestProseCheckPure:
         problems, _ = _prose_check(resp, [], [], [], [], [])
         assert problems == [], problems
 
+    def test_a_queued_as_fid_pointer_is_a_cross_reference(self):
+        # 2026-12-03 daily-review, verbatim: 5176 is an open question an earlier run had created — the
+        # sentence opens "No new open questions" and the report's own table names 5209/1208 — so
+        # "queued as fid=5176" was read as a phantom write. The explicit = token marks it a pointer.
+        resp = ("**ACTIVITY: stored fid=5209**\n\n"
+                "Updated fid=1208 with this recurrence.\n\n"
+                "| Action | Fid | Detail |\n|--------|-----|--------|\n"
+                "| add | 5209 | ACTIVITY 2026-12-02 rollup |\n"
+                "| update | 1208 | Telegram lesson + Dec 2 recurrence |\n\n"
+                "No promote-candidate nominations — existing candidates (fids 918, 820, 1208) already tagged. "
+                "No new open questions — LightRAG contention investigation is ongoing work tracked by fid=1161; "
+                "jstars2026 review status queued as fid=5176.")
+        problems, notes = _prose_check(resp, _rows(5209), [], _rows(1208), [], [], job_name="daily-review")
+        assert problems == [], problems
+        assert notes == []
+
+    def test_a_provenance_chain_into_a_category_fid_is_not_a_promotion(self):
+        # 2026-12-03 dream-and-promote, verbatim: the arrows name the facts the hypotheses came FROM
+        # (5211/5212 were other jobs' writes that night), and the target is a fid reference, not a result.
+        resp = ("**fid 5213** — \"HYPOTHESIS: Chakraborty\" — Paper-sparked (fid 5212 → project fid 4917). "
+                "Test: implement ECE with AGW-neutral-perturbation forcing.\n"
+                "**fid 5214** — \"HYPOTHESIS: AgentRoom's\" — Paper-sparked (fid 5211 → lesson fid 4068). "
+                "Test: instrument llama-swap with claim/release hooks.")
+        problems, _ = _prose_check(resp, _rows(5213, 5214), [], _rows(1710), [], [],
+                                   job_name="dream-and-promote")
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("claim, ids", [
+        ("stored as fid 5231", {5231}),
+        ("promoted 1234 → lesson", {1234}),
+        ("fid 5212 → project", {5212}),
+        ("queued fid 5231 as a new open question", {5231}),
+    ])
+    def test_the_same_shapes_without_the_pointer_token_stay_claims(self, claim, ids):
+        problems, _ = _prose_check(claim, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert "recorded no such write" in problems[0]
+        assert ids <= {int(n) for n in re.findall(r"\b[a-z-]+ (\d+)", problems[0].split(" but ")[0])}
+
 @pytest.fixture(autouse=True)
 def _clean_shared_registry():
     MemoryStore._shared.clear()
