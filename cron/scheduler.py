@@ -2996,7 +2996,7 @@ _PROSE_OTHER_SESSION = re.compile(
 # stay claims. The wording cannot tell a third-person self-reference ("the run that created fid 5244" in
 # the run's own report) from another run's write, so such a self-reference now passes unchecked.
 _PROSE_ATTRIBUTED_SESSION = re.compile(
-    rf"(?<!\bthis\s)\b(?:session|run|job|pass)[ \t]+(?:that|which)[ \t]+(?:\w+ly[ \t]+)?(?=(?:{_PROSE_CLAIM_VERBS})\b)"
+    rf"(?<!\bthis\s)\b(?:session|run|job|pass)[ \t]+(?:that|which)[ \t]+(?:(?:\w+ly|first|also)[ \t]+)?(?=(?:{_PROSE_CLAIM_VERBS})\b)"
     r"(?:(?!\b(?:I|[Ww]e|[Mm]e|[Mm]y|[Oo]ur|[Tt]hen|[Ss]o)\b|[ \t]-[ \t])[^,;:.!?—–→>()|\"“”\n])*", re.IGNORECASE)
 # A double-quoted span on one line is a quotation of some other text (a fact, a note, a log line), so
 # a claim verb inside it states nothing this run did. Emptied before every claim rule runs ("" stays,

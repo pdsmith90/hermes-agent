@@ -732,9 +732,10 @@ class TestProseCheckPure:
         assert problems == [], problems
 
     @pytest.mark.parametrize("sentence, ids", [
-        ("created 5237", {5237}),
-        ("queued 5237", {5237}),
-        ("stored 5237", {5237}),
+        ("created fid 5237", {5237}),
+        ("queued fid 5237", {5237}),
+        ("stored fid 5237", {5237}),
+        ("the session that I created fid 5237", {5237}),
         ("stored as fid 1335", {1335}),
         ("promoted 1234 → lesson", {1234}),
         ("the session that created fid 5237 and I stored fid 5238", {5238}),
