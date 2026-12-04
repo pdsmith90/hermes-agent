@@ -2987,6 +2987,17 @@ _PROSE_OTHER_SESSION = re.compile(
     rf"(?:^[ \t]*(?:(?:[-*+]|\d{{1,2}}[.)])[ \t]+)?|[;:.!?][ \t]+)"
     rf"(?:[\w./-]+[ \t]+\({_PROSE_HEX_ID}\)|[Tt]race[ \t]+{_PROSE_HEX_ID}|[Ss]ession[ \t]+{_PROSE_HEX_ID})"
     r"(?:(?!\b(?:I|[Ww]e|[Mm]e|[Mm]y|[Oo]ur|[Tt]hen|[Ss]o)\b|[ \t]-[ \t])[^,;:.!?—–→>()|\"“”\n])*", re.MULTILINE)
+# A subject that attributes the write to another session or run names that session's work, not this
+# run's: "already resolved earlier by the session that created fid 5237" (2026-12-04 consolidate-synthesize,
+# cron review; fid 5237 was created three hours before the run by an opencode session) was read as the
+# claim "created 5237". The span starts at "session|run|job|pass that|which [adverb] <verb>" and ends at the
+# same stops as the hex-id clause (a first-person word, "then", "so", punctuation), so "the run that created
+# fid 5237 and I stored fid 5238" still claims 5238. A bare "created 5237" and "this run that created ..."
+# stay claims. The wording cannot tell a third-person self-reference ("the run that created fid 5244" in
+# the run's own report) from another run's write, so such a self-reference now passes unchecked.
+_PROSE_ATTRIBUTED_SESSION = re.compile(
+    rf"(?<!\bthis\s)\b(?:session|run|job|pass)[ \t]+(?:that|which)[ \t]+(?:\w+ly[ \t]+)?(?=(?:{_PROSE_CLAIM_VERBS})\b)"
+    r"(?:(?!\b(?:I|[Ww]e|[Mm]e|[Mm]y|[Oo]ur|[Tt]hen|[Ss]o)\b|[ \t]-[ \t])[^,;:.!?—–→>()|\"“”\n])*", re.IGNORECASE)
 # A double-quoted span on one line is a quotation of some other text (a fact, a note, a log line), so
 # a claim verb inside it states nothing this run did. Emptied before every claim rule runs ("" stays,
 # so a verb BEFORE the quotation still cannot reach a fid after it); capped at 300 chars and one line so
@@ -3272,7 +3283,8 @@ def _prose_check(response: str, created, created_gone, updated, removed, feedbac
         unquoted = _PROSE_QUOTED.sub('""', _PROSE_BRACKET_TAG.sub('""', text))  # an emptied tag, like a quotation, stops a verb's gap
         unchained = _PROSE_UNIT_CHANGE.sub(" ", _PROSE_SETTING_CHANGE.sub(" ", _PROSE_AUTHOR_YEAR.sub(
             " ", _blank_lineage_pairs(_blank_value_parens(_PROSE_ID_CHAIN.sub(" ", unquoted))))))
-        other_session = [s.span() for s in _PROSE_OTHER_SESSION.finditer(unquoted)]
+        other_session = [s.span() for rx in (_PROSE_OTHER_SESSION, _PROSE_ATTRIBUTED_SESSION)
+                         for s in rx.finditer(unquoted)]
         negated_verbs = {m.end(): m.group("neg_verb").lower() for m in _PROSE_NEGATED_CLAUSE.finditer(unquoted)}
         for rx in (_PROSE_CLAIM_BEFORE, _PROSE_CLAIM_COLON, _PROSE_CLAIM_AFTER):
             for m in rx.finditer(unchained if rx is _PROSE_CLAIM_AFTER else unquoted):

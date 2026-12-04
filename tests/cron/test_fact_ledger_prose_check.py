@@ -711,6 +711,42 @@ class TestProseCheckPure:
         problems, _ = _prose_check("Promoted 1234 → lesson fid 8888.", [], [], _rows(8888), [], [])
         assert problems == [], problems
 
+    def test_a_write_attributed_to_another_session_is_a_pointer(self):
+        # 2026-12-04 consolidate-synthesize, verbatim: fid 5237 was created at 00:26 by an opencode
+        # session, three hours before the run, so "the session that created fid 5237" is not this run's
+        # claim. The run itself created 5244 and updated 5057; the sibling sentence already passed.
+        resp = ("fid 5236 already superseded by fid 5237 (resolved earlier this session, not this run's work)\n"
+                "The open question was already resolved earlier by the session that created fid 5237.\n"
+                "Stored fid 5244 as the new synthesis.")
+        problems, _ = _prose_check(resp, _rows(5244), [], _rows(5057), [], [], job_name="consolidate-synthesize")
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("sentence", [
+        "already resolved earlier by the session that created fid 5237",
+        "fixed by the run that wrote fid 5237",
+        "the earlier session that first created fid 5237 covers it",
+        "seen by the job which stored 5237 and 5238",
+    ])
+    def test_an_attributed_subject_exempts_its_fid(self, sentence):
+        problems, _ = _prose_check(sentence, [], [], [], [], [])
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("sentence, ids", [
+        ("created 5237", {5237}),
+        ("queued 5237", {5237}),
+        ("stored 5237", {5237}),
+        ("stored as fid 1335", {1335}),
+        ("promoted 1234 → lesson", {1234}),
+        ("the session that created fid 5237 and I stored fid 5238", {5238}),
+        ("the session that failed and I created fid 5237", {5237}),
+        ("this run that created fid 5237", {5237}),
+        ("the session that created fid 5237. Created fid 5238", {5238}),
+    ])
+    def test_an_unattributed_write_claim_still_flags(self, sentence, ids):
+        problems, _ = _prose_check(sentence, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert ids <= {int(n) for n in re.findall(r"\d+", problems[0].split(" but ")[0])}
+
     @pytest.mark.parametrize("claim, ids", [
         ("stored as fid 5231", {5231}),
         ("promoted 1234 → lesson", {1234}),
