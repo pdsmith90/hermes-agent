@@ -760,6 +760,112 @@ class TestProseCheckPure:
         assert "recorded no such write" in problems[0]
         assert ids <= {int(n) for n in re.findall(r"\d+", problems[0].split(" but ")[0])}
 
+    def test_a_fid_range_names_the_ids_inside_it(self):
+        # 2026-12-08 claude-memory-distill (note names replaced): the run created 5336 to 5341 and the
+        # report named them as two ranges, so 5337 and 5338 read as hidden creates.
+        resp = ("host/project/editor-audit: 4 added (fids 5336-5339), 1 bumped (fid 4710)\n"
+                "host/tools/cron-defects: 2 added (fids 5340-5341), 1 bumped (fid 1666)")
+        problems, notes = _prose_check(resp, _rows(5336, 5337, 5338, 5339, 5340, 5341), [],
+                                       _rows(1666, 4710), [], [], job_name="claude-memory-distill")
+        assert problems == [], problems
+        assert notes == [], notes
+
+    @pytest.mark.parametrize("resp", [
+        "3 new papers (fids 5336–5339)",
+        "see fids 5330, 5336-5339",
+        "see fid 5330 and fids 5336-5339, 5344",
+        "facts 5336-5339 cover it",
+        "fid=5336-5339",
+        "fids 5330-5350",                               # 20 wide: the limit
+    ])
+    def test_a_tight_range_in_a_fid_list_names_the_creates_inside_it(self, resp):
+        problems, _ = _prose_check(resp, _rows(5337, 5338), [], [], [], [])
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("resp", [
+        "3 new papers (5336-5339)",                     # no fid token: a bare range may be anything
+        "Greengard (2009, JCP 228:5336–5339)",          # a page range
+        "artifacts 5336-5339 were rebuilt",             # "facts" inside another word
+        "fid=5336 — 5339.12345 A paper title",          # an em dash separates a fid from what follows
+        "fids 5336 - 5339",                             # a spaced hyphen is a dash too
+        "fids 5339-5336",                               # not ascending
+        "fids 5330-5351",                               # 21 wide: past the limit
+        "37 dailies retired (fids 5300–5400)",          # too wide to be an enumeration
+        "fids 5336-5339-01",                            # continues like a date
+        "see fid 5330,\n5336-5339 bytes free",          # a list does not run on into the next line
+    ])
+    def test_other_ranges_do_not_name_what_lies_between(self, resp):
+        problems, _ = _prose_check(resp, _rows(5337, 5338), [], [], [], [])
+        assert problems == ["created 5337, 5338 not named in the response"], problems
+
+    def test_a_range_with_short_ends_is_not_a_fid_range(self):
+        problems, _ = _prose_check("Facts 1-20 below are grouped by topic.", _rows(12), [], [], [], [])
+        assert problems == ["created 12 not named in the response"], problems
+
+    @pytest.mark.parametrize("resp", [
+        "token-pruning cluster (fids 4111-4113) already has a synthesis; wrote fid 5400",
+        "Active entities: batch runs (fids 4111–4113), memory-verify (fid 4478). Wrote fid 5400.",
+    ])
+    def test_a_range_never_names_a_removed_id(self, resp):
+        # A report names whole clusters as ranges; a duplicate deleted inside one and never named is the
+        # hidden delete this check exists for (2026-12-08 review of the range rule's first version).
+        problems, _ = _prose_check(resp, _rows(5400), [], [], _rows(4112), [])
+        assert problems == ["removed 4112 not named in the response"], problems
+
+    def test_a_range_is_still_no_claim(self):
+        # the claim rules read no id out of a range, as before
+        problems, _ = _prose_check("4 added (fids 5336-5339)", [], [], [], [], [])
+        assert problems == [], problems
+
+    def test_a_counted_participle_on_the_inventory_line_describes_the_window(self):
+        # 2026-12-08 consolidate-synthesize: fids 1185, 1186 and 4079 had been updated the morning before
+        # by another session and sat in the run's recent-window digest. The run wrote fid 5330 only.
+        resp = ("**Step 1 — Inventory:** Recent 48h window: 6 papers (Li et al 2026, Yang et al. 2026), "
+                "1 activity (fid 5323), 2 lessons updated (fid 1185, 1186), 1 researched fact updated "
+                "(fid 4079), 2 project facts (fid 5014, 5015). Key entities: llama.cpp (12+ linked facts).\n\n"
+                "**Step 4b — Cluster synthesis:** llama.cpp — fid=5330 | category=synthesis")
+        problems, _ = _prose_check(resp, _rows(5330), [], [], [], [], job_name="consolidate-synthesize")
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("line", [
+        "**STEP 1 — Inventory (recent 48h):** 2 updated lessons (fid 1185, 1186)",
+        "Inventory: 3 facts created (fids 1185, 1186, 4079), 1 paper",
+        "- Step 1: Inventory: 12 project facts updated (fid 1185)",
+        "**Step 1 — Inventory:** 2 lessons updated (fid 1185, 1186); **Step 2 — Orphans:** none",
+    ])
+    def test_inventory_line_variants_are_descriptions(self, line):
+        problems, _ = _prose_check(line, [], [], [], [], [])
+        assert problems == [], problems
+
+    @pytest.mark.parametrize("resp", [
+        "Recent 48h window: 2 lessons updated (fid 1185, 1186)",                  # no inventory label
+        "Checked the inventory: 2 lessons updated (fid 1185, 1186)",               # the label does not open the line
+        "> Inventory: 2 lessons updated (fid 1185, 1186)",                         # a quoted line
+        "**Step 1 — Inventory:** removed fid 1185 and fid 1186 as noise",          # not a counted item
+        "**Step 1 — Inventory:** fid 905 updated, fid 1185 and fid 1186",          # a fid is not a count
+        "**Step 1 — Inventory:** 6 papers, 2 lessons updated, removed fid 1185 and fid 1186",  # a later verb
+        "**Step 1 — Inventory:** 2 lessons I updated (fid 1185, 1186)",            # first person
+        "**Step 1 — Inventory:** 2 lessons updated by me (fid 1185, 1186)",
+        "**Step 1 — Inventory:** 2 new lessons added this run (fid 1185, 1186)",   # names this run
+        "**Step 1 — Inventory:** 2 duplicates tonight merged (fid 1185, 1186)",
+        "**Step 1 — Inventory:** 2 lessons added (fid 1185, 1186) this run",       # ... after the ids too
+        "**Step 1 — Inventory:** 2 lessons added (fid 1185, 1186) tonight; 6 papers",
+        "**Step 1 — Inventory updated this run:** 2 lessons updated (fid 1185, 1186)",
+        "**Inventory cleanup:** 2 stale facts removed (fid 1185, 1186)",           # not the window's inventory
+        "**Inventory (post-run):** 2 lessons added (fid 1185, 1186)",
+        "**Inventory (recent, updated):** 2 lessons added (fid 1185, 1186)",       # a write in the window note
+        "**Inventory (recent, this run):** 2 lessons added (fid 1185, 1186)",
+        "**Step 5 — Inventory check:** 2 facts removed (fid 1185, 1186)",
+        "**Step 1 — Inventory:**\n2 lessons updated (fid 1185, 1186)",             # only the labelled line
+        "**Step 2 — Merges:** 2 lessons updated (fid 1185, 1186)",                 # another step's line
+        "**STEP 1 — Inventory:** 6 papers. **STEP 4 — Dedup:** 2 duplicates removed (fid 1185, 1186).",
+        "host/tools/cron-defects: 2 added (fids 1185, 1186)",                      # a job's own counted report
+    ])
+    def test_a_counted_write_elsewhere_stays_a_claim(self, resp):
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert {1185, 1186} <= {int(n) for n in re.findall(r"\d+", problems[0].split(" but ")[0])}
+
 @pytest.fixture(autouse=True)
 def _clean_shared_registry():
     MemoryStore._shared.clear()

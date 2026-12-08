@@ -3244,6 +3244,81 @@ def _blank_value_parens(text: str) -> str:
     return _PROSE_VALUE_PAREN.sub(_blank, text)
 
 
+# An id range after a fid token names the ids this run CREATED inside it: "4 added (fids 5336-5339)"
+# (2026-12-08 claude-memory-distill, cron review) reported four creates and was read as hiding 5337 and
+# 5338. A created id is newer than every fact the run found, so a range around it was written for new
+# facts. A removed id gets no such reading: reports name whole clusters as ranges ("token-pruning cluster
+# (fids 4111-4113) already has a synthesis") and a duplicate deleted inside one, never named, is the
+# 08-15 shape this check exists for. Only a range written tight with a hyphen or an en dash, with fid-like
+# ends (3+ digits), as an item of a fid-token list (its separators stay on one line), and at most
+# _PROSE_RANGE_SPAN ids wide:
+# no run in the retained reports created more than 10 facts, and a wide range ("37 (fids 709–1366)")
+# spans ids the report does not mean. A bare range stays unread, since a page range or a price looks the
+# same ("228:5621–5627", "$104-115"), and so does an em dash or a spaced hyphen, which reports use as a
+# separator ("fid=3937 — 2610.29630"). The claim rules still read no id out of a range (#269).
+_PROSE_RANGE_SPAN = 20
+_PROSE_RANGE_ITEM = r"(?:\d{3,6}[-–]\d{3,6}|\d{1,6})(?!\d|[-–.]\d)"
+_PROSE_RANGED_LIST = re.compile(
+    rf"(?<![\w-]){_PROSE_FID_TOKEN}(?P<items>{_PROSE_RANGE_ITEM}"
+    rf"(?:[ \t]*(?:[,/]|and|&)[ \t]*(?:{_PROSE_FID_TOKEN})?{_PROSE_RANGE_ITEM})*)", re.IGNORECASE)
+
+
+def _ids_inside_ranges(text: str) -> set:
+    """The ids strictly between the ends of every fid range the text writes (the ends name themselves)."""
+    inside = set()
+    for m in _PROSE_RANGED_LIST.finditer(text):
+        for lo, hi in re.findall(r"(\d{3,6})[-–](\d{3,6})", m.group("items")):
+            if 0 < int(hi) - int(lo) <= _PROSE_RANGE_SPAN:
+                inside.update(range(int(lo) + 1, int(hi)))
+    return inside
+
+
+# The line a report labels as its inventory lists what the recent window HOLDS, so a participle in a
+# counted item there describes existing facts: "**Step 1 — Inventory:** Recent 48h window: 6 papers (…),
+# 1 activity (fid 5323), 2 lessons updated (fid 1185, 1186), 1 researched fact updated (fid 4079)"
+# (2026-12-08 consolidate-synthesize, cron review) listed three facts another session had updated the
+# morning before and was read as the claim "updated 1185, 1186, 4079"; the run wrote one synthesis.
+# Narrow on purpose, like the retired list above. The line must OPEN with the label: "Inventory" after
+# markup and an optional "Step N —", then nothing or a parenthesised window ("(recent 48h)") before the
+# colon, so "Inventory cleanup:" and "Inventory (post-run):" are not it; the line ends for this rule at
+# the next "Step N", so a report written on one line keeps its later steps. Only the verb that closes a
+# counted item is exempt ("2 lessons updated", "2 updated lessons"), the count is one or two digits and
+# never a fid, and wording that names this run or the writer anywhere in the item, from the count to
+# the next comma, semicolon or line end after the ids, keeps the claim ("2 lessons added this run",
+# "2 lessons updated by me", "2 lessons added (fid 5400) tonight"). The exempt verb is blanked, not
+# skipped, so a verb after it still claims ("2 lessons updated, removed fid 1185"). The same counted
+# item on any other line is how a job reports its own writes ("4 added (fids 5336, 5337)").
+_PROSE_INVENTORY_LINE = re.compile(
+    r"^[ \t#*_+-]*(?:step[ \t]*\d{1,2}[a-z]?[ \t]*[—–:.-]+[ \t]*)?inventory"
+    r"(?:[ \t]*\((?P<window>(?:recent|last|past)\b[^()\n:]{0,25})\))?[ \t]*:[ \t*_]*"
+    r"(?P<body>(?:(?!\bstep[ \t]*\d)[^\n])+)", re.IGNORECASE | re.MULTILINE)
+_PROSE_COUNTED_ITEM = re.compile(
+    r"(?<![\w.,/-])(?<!fid\s)(?<!fids\s)(?<!fid=)(?<!fact\s)(?<!facts\s)"
+    r"\d{1,2}[ \t]+(?:[A-Za-z][\w/-]*[ \t]+){0,3}"
+    rf"(?=(?:{_PROSE_CLAIM_VERBS})\b)", re.IGNORECASE)
+_PROSE_INVENTORY_NOT = re.compile(
+    rf"{_PROSE_THIS_RUN}|\b(?:I|we|me|us|my|our|this|now|tonight|today)\b", re.IGNORECASE)
+_PROSE_ITEM_END = re.compile(r"[,;\n]|\Z")
+
+
+def _blank_inventory_participles(text: str) -> str:
+    """Blank, at the same length, each write verb that closes a counted item on the report's inventory
+    line, so the verb rule does not read "2 lessons updated (fid 1185, 1186)" as a write."""
+    out, pos = [], 0
+    for line in _PROSE_INVENTORY_LINE.finditer(text):
+        if line.group("window") and _PROSE_SETTLED_LIST_NOT.search(line.group("window")):
+            continue
+        for item in _PROSE_COUNTED_ITEM.finditer(text, line.start("body"), line.end("body")):
+            claim = _PROSE_CLAIM_BEFORE.match(text, item.end())
+            if not claim or _PROSE_INVENTORY_NOT.search(
+                    text, item.start(), _PROSE_ITEM_END.search(text, claim.end()).start()):
+                continue
+            verb_end = item.end() + len(claim.group("verb"))
+            out += [text[pos:item.end()], " " * (verb_end - item.end())]
+            pos = verb_end
+    return "".join(out) + text[pos:]
+
+
 # Jobs whose report is ABOUT other jobs' writes: their claim verbs name facts they never touched.
 _PROSE_CHECK_REPORTERS = frozenset({"morning-briefing"})
 
@@ -3268,7 +3343,9 @@ def _prose_check(response: str, created, created_gone, updated, removed, feedbac
         for r in rows or ():
             ledger_ids.add(int(r["fact_id"]))
     problems, notes = [], []
-    hidden_created = [int(r["fact_id"]) for r in list(created or ()) + list(created_gone or ()) if not named(r["fact_id"])]
+    ranged = _ids_inside_ranges(text)  # a range names the creates inside it, never a removal
+    hidden_created = [int(r["fact_id"]) for r in list(created or ()) + list(created_gone or ())
+                      if not named(r["fact_id"]) and int(r["fact_id"]) not in ranged]
     hidden_removed = [int(r["fact_id"]) for r in removed or () if not named(r["fact_id"])]
     if hidden_created:
         problems.append("created " + ", ".join(map(str, hidden_created)) + " not named in the response")
@@ -3286,8 +3363,10 @@ def _prose_check(response: str, created, created_gone, updated, removed, feedbac
         other_session = [s.span() for rx in (_PROSE_OTHER_SESSION, _PROSE_ATTRIBUTED_SESSION)
                          for s in rx.finditer(unquoted)]
         negated_verbs = {m.end(): m.group("neg_verb").lower() for m in _PROSE_NEGATED_CLAUSE.finditer(unquoted)}
+        sources = {_PROSE_CLAIM_BEFORE: _blank_inventory_participles(unquoted),  # same length: offsets hold
+                   _PROSE_CLAIM_COLON: unquoted, _PROSE_CLAIM_AFTER: unchained}
         for rx in (_PROSE_CLAIM_BEFORE, _PROSE_CLAIM_COLON, _PROSE_CLAIM_AFTER):
-            for m in rx.finditer(unchained if rx is _PROSE_CLAIM_AFTER else unquoted):
+            for m in rx.finditer(sources[rx]):
                 if rx is _PROSE_CLAIM_BEFORE:
                     if any(a <= m.start() and m.end() <= b for a, b in other_session):
                         continue
