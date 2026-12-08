@@ -191,11 +191,11 @@ def _search_meta(
 
     `reranked` is the load-bearing field. search() returns scores on two
     different scales: the additive blend's `relevance * trust * decay`, and the
-    cross-encoder's `ce * (0.5 + 0.5*trust) * decay`, where ce saturates near
-    1.0 for anything on-topic. A floor calibrated on one is meaningless against
-    the other, so a caller must know which it got — and the honest behaviour
-    when the reranker was down is to make no confidence claim at all rather
-    than a miscalibrated one.
+    cross-encoder's `ce * (0.5 + 0.5*min(trust, 0.5)) * decay`, where ce
+    saturates near 1.0 for anything on-topic. A floor calibrated on one is
+    meaningless against the other, so a caller must know which it got — and
+    the honest behaviour when the reranker was down is to make no confidence
+    claim at all rather than a miscalibrated one.
     """
     return {
         "shape": shape,
@@ -543,10 +543,11 @@ class FactRetriever:
         3. Trust weighting: final_score = relevance * trust_score
         4. Temporal decay (optional): decay = 0.5^(age_days / half_life)
         5. Cross-encoder rerank (optional): the same pool is scored
-           ce * (0.5 + 0.5*trust) * decay — the trust term is clamped there
-           because the cross-encoder saturates — and the resulting ranking is
-           FUSED with the blend ranking by RRF rather than replacing it. See
-           stage 3 and _RRF_K.
+           ce * (0.5 + 0.5*min(trust, 0.5)) * decay — the trust term is
+           clamped there because the cross-encoder saturates, and capped at
+           the 0.50 default so that trust above it buys no cross-encoder
+           rank — and the resulting ranking is FUSED with the blend ranking
+           by RRF rather than replacing it. See stage 3 and _RRF_K.
 
         The returned 'score' is therefore an RRF score whenever the reranker
         was reachable, and a trust-weighted relevance otherwise. Neither is a
@@ -727,9 +728,40 @@ class FactRetriever:
                     # term has real dynamic range, so trust cannot swamp it
                     # there, and the tuned fts/jaccard/hrr weights assume the
                     # raw multiplier.
+                    #
+                    # Trust ABOVE the 0.50 default earns nothing on this path
+                    # (2026-12-08): the term reads min(trust, 0.5). The clamp
+                    # was sized against 0.30-versus-0.70 spreads, but the
+                    # everyday spread is 0.05, and `0.5 + 0.5*trust` made that
+                    # a 3.3% edge against a cross-encoder that separates
+                    # on-topic facts by a fraction of a percent. By then a
+                    # quarter of the retrievable facts sat above the default,
+                    # and such a fact took this ranking, and with it the fused
+                    # order, from a better match at the default. Replayed over
+                    # 437 recorded queries (82 probes, 71 of them answerable,
+                    # and 355 supersession windows) the cap moved probe MRR
+                    # 0.601 -> 0.720 and the share of windows where the
+                    # superseding fact comes first 0.46 -> 0.65, with stale
+                    # reliance 0.011 -> 0.006. Trust as a tiebreak inside a ce
+                    # margin was worse at every margin tried, because on-topic
+                    # candidates sit that close together; dropping the term
+                    # altogether tripled stale reliance; and, checked after
+                    # the fact, a cap at 0.55 kept only a third of the gain.
+                    #
+                    # What the cap costs: a row below the default is charged
+                    # exactly what it was (0.30 still loses ~13% to 0.50), but
+                    # two rows at or above the default are no longer separated
+                    # here at all. That includes a retracted row whose
+                    # demotion ended at 0.50 or higher (a 0.90 verdict demoted
+                    # to 0.70) against its correction, and a verified 0.90
+                    # fact against a 0.50 one. Raw trust still orders the
+                    # blend, so it counts wherever the two rankings disagree
+                    # by more than a swapped pair; a plain swap ties the fusion
+                    # exactly and this term breaks the tie, so there the
+                    # better cross-encoder match wins whatever the trust.
                     ce_final.append(
                         ce_score
-                        * (0.5 + 0.5 * fact["trust_score"])
+                        * (0.5 + 0.5 * min(fact["trust_score"], 0.5))
                         * fact.get("_decay", 1.0)
                     )
                     # Stashed for the abstention gate, and popped with _decay

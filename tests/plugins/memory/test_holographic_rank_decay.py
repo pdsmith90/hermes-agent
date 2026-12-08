@@ -164,8 +164,8 @@ class TestTrustClampOnTheRerankedPath:
 
         Since the 2026-09-05 rank-fusion change the cross-encoder's product no
         longer becomes `score` on the production path — it becomes one of the
-        two RANKINGS that RRF fuses (`ce_final` in search()). It is still
-        computed exactly as before, and rerank_fusion=False is the arm that
+        two RANKINGS that RRF fuses (`ce_final` in search()). It is computed
+        the same way on both arms, and rerank_fusion=False is the arm that
         exposes it directly, so that is where the arithmetic is pinned. The
         ORDERING consequences of the clamp are covered by the two tests below,
         which run on the production path.
@@ -175,8 +175,22 @@ class TestTrustClampOnTheRerankedPath:
         _stub_rerank(r, {"MARKER-ONE": 0.90, "MARKER-TWO": 0.10})
 
         results = {f["fact_id"]: f for f in r.search("document-store reranker gpu")}
+        # Trust 0.70 counts as 0.50 here: above the default it earns nothing
+        # (see TestTrustAboveTheDefaultEarnsNoRerankedRank).
         assert results[fid]["score"] == pytest.approx(
-            0.90 * (0.5 + 0.5 * 0.70) * 0.5, rel=1e-3
+            0.90 * (0.5 + 0.5 * 0.50) * 0.5, rel=1e-3
+        )
+
+    def test_trust_below_the_default_costs_what_it_always_did(self, store):
+        """The other side of the cap: a demoted row keeps its full penalty."""
+        fid = self._clamp_fixture(store)
+        _set_trust(store, fid, 0.30)
+        r = FactRetriever(store, temporal_decay_half_life=60, rerank_fusion=False)
+        _stub_rerank(r, {"MARKER-ONE": 0.90, "MARKER-TWO": 0.10})
+
+        results = {f["fact_id"]: f for f in r.search("document-store reranker gpu")}
+        assert results[fid]["score"] == pytest.approx(
+            0.90 * (0.5 + 0.5 * 0.30) * 0.5, rel=1e-3
         )
 
     def test_fused_score_is_an_rrf_score_not_the_ce_product(self, store):
@@ -257,6 +271,38 @@ class TestTrustClampOnTheRerankedPath:
 
         ranked = [f["fact_id"] for f in r.search("gpu reranker fit")]
         assert ranked[0] == current
+
+
+class TestTrustAboveTheDefaultEarnsNoRerankedRank:
+    """Trust above 0.5 must not buy rank from the cross-encoder (2026-12-08).
+
+    Measured on a live store: a quarter of the retrievable facts sat above the
+    0.50 default (votes and verdict writes), and inside one topic the
+    cross-encoder separates candidates by a fraction of a percent. With
+    `0.5 + 0.5*trust` a single +0.05 was a 3.3% edge, so such a fact took the
+    cross-encoder ranking from a better-matching fact at the default, and took
+    the fused order with it. A replay of 437 recorded queries under
+    `0.5 + 0.5*min(trust, 0.5)` put the answering fact first far more often
+    and left the supersession lane's stale-reliance rate no worse.
+    """
+
+    @pytest.mark.parametrize("trust", [0.55, 1.0])
+    def test_a_better_match_at_the_default_outranks_a_trusted_fact(self, store, trust):
+        voted = store.add_fact("MARKER-VOTED: the GPU reranker sizing, first note.")
+        plain = store.add_fact("MARKER-PLAIN: the GPU reranker sizing, the answer.")
+        _set_trust(store, voted, trust)
+
+        r = FactRetriever(store, temporal_decay_half_life=0)
+        # The reranker prefers the plain fact by half a percent.
+        _stub_rerank(r, {"MARKER-VOTED": 0.990, "MARKER-PLAIN": 0.995})
+
+        ranked = [f["fact_id"] for f in r.search("gpu reranker sizing")]
+        # The trusted fact leads the blend and the plain fact now leads the
+        # cross-encoder ranking: an exact fusion tie, which goes to the latter.
+        assert ranked[0] == plain, (
+            f"trust {trust} still outranks a better cross-encoder match at "
+            "the default trust"
+        )
 
 
 class TestBlendPathUnchanged:

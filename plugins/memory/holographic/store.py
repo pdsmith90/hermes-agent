@@ -138,12 +138,15 @@ _TRUST_MIN       =  0.0
 _TRUST_MAX       =  1.0
 
 # --- automatic supersession demotion -------------------------------------
-# Ranking on the reranked path is `cross_encoder_score * (0.5 + 0.5*trust) *
-# temporal_decay` (retrieval.py; the trust clamp and the decay term both landed
-# 2026-08-29). The cross-encoder saturates — measured 0.9997-0.9988 across eight
-# on-topic facts, a 0.0009 spread — so trust and age are still what separate
-# facts inside one topic, and the clamp deliberately leaves a demoted 0.30 row
-# ~13% below a current 0.50 one, far more than the ce spread it could win back.
+# Ranking on the reranked path is `cross_encoder_score * (0.5 + 0.5*min(trust,
+# 0.5)) * temporal_decay` (retrieval.py; the trust clamp and the decay term both
+# landed 2026-08-29, the cap at the 0.50 default 2026-12-08). The cross-encoder
+# saturates — measured 0.9997-0.9988 across eight on-topic facts, a 0.0009
+# spread — so trust below the default and age are still what separate facts
+# inside one topic, and the clamp deliberately leaves a demoted 0.30 row ~13%
+# below a current 0.50 one, far more than the ce spread it could win back.
+# (Since the cap, a demotion that ends at 0.50 or higher, from 0.70 and up, no
+# longer costs anything on that path; only the blend ranking still sees it.)
 # A fact that a later fact explicitly retracts therefore keeps outranking its
 # own correction forever unless something demotes it. Found 2026-08-28 on a
 # store where the most-revised topics were the worst affected: one query
