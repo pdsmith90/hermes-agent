@@ -20,7 +20,7 @@ the reranker off is not testing the code that runs.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -57,7 +57,7 @@ def store(tmp_path):
 
 def _age(store, fact_id, days):
     """Backdate a row. created_at/updated_at are SQLite CURRENT_TIMESTAMP."""
-    ts = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+    ts = (datetime.now(UTC) - timedelta(days=days)).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
     store._conn.execute(
