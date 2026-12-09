@@ -913,6 +913,84 @@ def _report_gate_follow_up(marker: str, attempt: int = 1) -> str:
         f"header \"{marker} …\". Do not explain this message."
     )
 
+
+#: The tool gate's one nudge (2026-12-09), sent when a job that sets ``require_tool_call`` ended its
+#: run without a single tool call. The last sentence covers a prompt that itself calls for no tool
+#: call on some path (paper-trader's STEP 0: account data missing, log nothing).
+_TOOL_GATE_FOLLOW_UP = (
+    "TOOL GATE: this run has not made a single tool call, so no step that needs one (writing a "
+    "file, running a command) has happened; your last message only stated a result. A text turn "
+    "with no tool call ends this run. If your instructions call for tool calls, make them NOW, then "
+    "give the final response your instructions specify. If your instructions say this run needs no "
+    "tool call, repeat your final response unchanged. Do not explain this message."
+)
+
+
+def _count_tool_calls(messages) -> Optional[int]:
+    """Tool calls carried by the assistant rows of ``messages``; None when there are none to read."""
+    if not isinstance(messages, list) or not messages:
+        return None
+    return sum(len(msg.get("tool_calls") or []) for msg in messages
+               if isinstance(msg, dict) and msg.get("role") == "assistant")
+
+
+def _tool_gate_fires(job: dict, final_response: str, messages) -> bool:
+    """True when ``job`` sets ``require_tool_call`` and its run made no tool call at all.
+
+    A cron run ends on the first text turn that carries no tool call. On 2026-12-09 paper-trader
+    answered "HOLD — portfolio already at benchmark weights …" in its first turn and never ran its
+    logging steps (write_file, then paper-propose.py), so no proposal was recorded. The job has no
+    report header, so the report gate could not see it. An empty first turn fires too; a silence
+    sentinel or a declared ``[CRON_FAILURE]`` does not (each is a declared outcome), and neither does
+    a result with no messages to read.
+    """
+    if not job.get("require_tool_call") or job.get("no_agent"):
+        return False
+    text = (final_response or "").strip()
+    if _is_cron_silence_response(text) or _cron_failure_marker_error(text) is not None:
+        return False
+    return _count_tool_calls(messages) == 0
+
+
+def _tool_gate_follow_up(agent, AIAgent, job_id: str, job_name: str, history: list,
+                         task_id) -> tuple[str, Optional[str], Optional[list], bool]:
+    """Run the tool gate's one follow-up turn in the same conversation.
+
+    Returns ``(note, text, messages, timed_out)``. ``text`` replaces the first response, and
+    ``messages`` the run's conversation, unless they are None: a timeout, an exception, a failed or
+    incomplete turn, nothing, the "No reply" explainer, or a silence answer keep the first response
+    (the gate exists to get the steps done, never to lose the answer already given). The follow-up
+    goes through the same filter as the first turn (``_final_response_from_result``). ``timed_out``
+    means the follow-up may still be running on ``agent``, so no further turn may be started on it.
+    """
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        second = pool.submit(
+            contextvars.copy_context().run, agent.run_conversation, _TOOL_GATE_FOLLOW_UP,
+            conversation_history=history, task_id=task_id,
+        ).result(timeout=_REPORT_GATE_TIMEOUT_S)
+        text = _final_response_from_result(second, job_id, job_name, AIAgent).strip()
+    except concurrent.futures.TimeoutError:
+        request_hard_interrupt(agent, "Cron tool-gate follow-up timed out")
+        return (f"the follow-up timed out after {int(_REPORT_GATE_TIMEOUT_S)}s — first response kept",
+                None, None, True)
+    except Exception as exc:
+        logger.warning("Job '%s': tool-gate follow-up failed: %s", job_name, exc)
+        return f"the follow-up failed ({type(exc).__name__}) — first response kept", None, None, False
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not text:
+        return "the follow-up returned nothing — first response kept", None, None, False
+    if _is_cron_silence_response(text):
+        return "the follow-up answered [SILENT] — first response kept", None, None, False
+    messages = second.get("messages")
+    calls = _count_tool_calls(messages)
+    if calls is None:
+        return "the follow-up answered (its messages unreadable) — its response delivered", text, None, False
+    if calls == 0:
+        return "the follow-up made no tool call either — its response delivered", text, messages, False
+    return f"the follow-up made {calls} tool call(s)", text, messages, False
+
 # Persistent pool for parallel cron jobs: tick() submits and returns; long jobs never block it.
 # Keyed by profile home: one host gateway multiplexes every profile, and ``max_parallel_jobs`` is a
 # per-profile config key — a single process-global pool is sized by whichever profile ticked first
@@ -3605,6 +3683,21 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
+        # TOOL GATE (2026-12-09): one follow-up turn when a job that sets ``require_tool_call`` made
+        # no tool call — see _tool_gate_fires. Like the report gate it replaces only
+        # ``final_response``; ``_run_messages`` carries the conversation on to the report gate.
+        _run_messages = result.get("messages")
+        _tool_gate_note = ""
+        _tool_gate_timed_out = False
+        if _tool_gate_fires(job, final_response, _run_messages):
+            logger.warning("Job '%s': run ended with no tool call — granting one follow-up turn", job_name)
+            _tool_gate_note, _tg_text, _tg_messages, _tool_gate_timed_out = _tool_gate_follow_up(
+                agent, AIAgent, job_id, job_name, _run_messages, scope.task_id)
+            if _tg_text is not None:
+                final_response = _tg_text
+                _run_messages = _tg_messages or _run_messages
+            _tool_gate_note = f"fired (no tool call in the run); {_tool_gate_note}"
+            logger.info("Job '%s': tool gate %s", job_name, _tool_gate_note)
         # REPORT GATE (2026-09-06; up to two follow-ups since 2026-10-04): a follow-up turn when the
         # final text is not the report — see _report_gate_missing_marker. Only ``final_response`` is
         # replaced; ``result`` stays the first turn's so the usage audit keeps its accounting. Each
@@ -3615,12 +3708,17 @@ def run_job(
         # answer, a timeout or an exception end the gate at once.
         _gate_note = ""
         _gate_marker = _report_gate_missing_marker(job, final_response)
-        if _gate_marker:
+        if _gate_marker and _tool_gate_timed_out:
+            # The timed-out tool-gate turn may still be running on this agent: a second turn could
+            # meet a refused turn lease or clear the interrupt that is stopping the first.
+            _gate_note = f"skipped (marker \"{_gate_marker}\" missing): the tool gate's follow-up timed out"
+            logger.info("Job '%s': report gate %s", job_name, _gate_note)
+        elif _gate_marker:
             logger.warning(
                 "Job '%s': final response lacks report marker %r (%d chars) — granting one follow-up turn",
                 job_name, _gate_marker, len(final_response),
             )
-            _history = result.get("messages") or None
+            _history = _run_messages or None
             _kept_label = "first response"   # what is delivered when a follow-up yields nothing usable
             _kept_messages = _history        # the conversation whose last turn produced it
             for _attempt in range(1, _REPORT_GATE_MAX_FOLLOW_UPS + 1):
@@ -3711,7 +3809,8 @@ def run_job(
                 )
             logger.info("Job '%s': report gate %s", job_name, _gate_note)
         final_response = _enforce_morning_briefing_coverage(job, prompt, final_response)
-        _gate_line = f"\n**Report gate:** {_gate_note}" if _gate_note else ""
+        _gate_line = (f"\n**Tool gate:** {_tool_gate_note}" if _tool_gate_note else "") + (
+            f"\n**Report gate:** {_gate_note}" if _gate_note else "")
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
