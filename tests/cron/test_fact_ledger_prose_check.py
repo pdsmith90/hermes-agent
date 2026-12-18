@@ -216,6 +216,44 @@ class TestProseCheckPure:
         problems, _ = _prose_check(resp, [], [], [], [], [], job_name="consolidate-synthesize")
         assert problems == [], problems
 
+    def test_a_lineage_gap_with_a_stop_word_stays_a_claim(self):
+        # 2026-12-18 review: a first-person word in the gap vetoes the lineage reading, so the
+        # stop word errs toward reporting a claim rather than blanking a write.
+        resp = "The supersession chain we documented earlier: 4600 → 4601"
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert "4600" in problems[0], problems
+
+    def test_a_lineage_gap_stops_before_the_next_comma_run(self):
+        # 2026-12-18 review: the first pair and its comma-run blank as lineage; a later pair in
+        # the same sentence, after a stop word and a claim verb, survives the veto and is caught.
+        resp = "Supersession chain handled earlier: 4600 → 4601, and this run merged 4700 → 4701."
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert "4700" in problems[0] and "4600" not in problems[0], problems
+
+    def test_a_clause_break_inside_the_lineage_gap_is_not_lineage(self):
+        # 2026-12-18 review: the gap used to span a clause break silently; it now refuses one,
+        # so the pair after the semicolon is read as a claim (new behavior, previously silent).
+        resp = "Already resolved earlier; 4600 → 4601"
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert "4600" in problems[0], problems
+
+    @pytest.mark.xfail(
+        reason="accepted false-negative: a stop-free 26-64 char lineage gap blanks the pair",
+        strict=True,
+    )
+    def test_a_stop_free_lineage_gap_past_the_limit_is_an_accepted_hole(self):
+        # 2026-12-18 review: the widened gap is documented as an accepted hole — no stop word, no
+        # clause break, so the pair blanks silently though it states a merge. Pinned as the
+        # DESIRED behavior (one problem naming 4600), xfail while the hole stands.
+        resp = ("Supersession chains verified against the store earlier, plus one new merge — "
+                "4600 → 4601 collapsed the duplicate.")
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert len(problems) == 1, problems
+        assert "4600" in problems[0], problems
+
     def test_pairs_under_a_markdown_lineage_heading_are_not_claims(self):
         resp = "### Superseded pairs\n- 3125 → 3126\n- fid 3156 → fid 3157 (duplicate wording)\n"
         assert _prose_check(resp, [], [], [], [], [])[0] == []
