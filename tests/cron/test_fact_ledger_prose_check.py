@@ -206,6 +206,16 @@ class TestProseCheckPure:
         problems, _ = _prose_check(claim, [], [], [], [], [])
         assert len(problems) == 1 and "4229" in problems[0], problems
 
+    def test_a_pair_after_a_blanked_chain_on_a_supersession_line_is_lineage(self):
+        # 2026-12-18 consolidate-synthesize, word for word: the chain blanks first, leaving its
+        # gloss between "chains" and the second pair, 60 characters past the lineage word; the
+        # arrow rule read it as the phantom claim "→ 3641".
+        resp = ("**STEP 4 — Duplicate merges:** 0. Supersession chains already handled by prior runs: "
+                "fid 5571→5576→5578 (NEST figure states), fid 3641→5573 "
+                "(satellite-count experiment redesign).")
+        problems, _ = _prose_check(resp, [], [], [], [], [], job_name="consolidate-synthesize")
+        assert problems == [], problems
+
     def test_pairs_under_a_markdown_lineage_heading_are_not_claims(self):
         resp = "### Superseded pairs\n- 3125 → 3126\n- fid 3156 → fid 3157 (duplicate wording)\n"
         assert _prose_check(resp, [], [], [], [], [])[0] == []

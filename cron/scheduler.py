@@ -3168,9 +3168,24 @@ _PROSE_CATEGORY_TOKEN = (
 _PROSE_PAIR_ID_TOKEN = rf"(?:{_PROSE_FID_TOKEN}|{_PROSE_CATEGORY_TOKEN})"
 _PROSE_PAIR = (rf"(?:{_PROSE_PAIR_ID_TOKEN})?\d{{3,6}}\s*(?:→|->)\s*(?:{_PROSE_PAIR_ID_TOKEN})?\d{{3,6}}"
                rf"(?:\s*/\s*(?:{_PROSE_PAIR_ID_TOKEN})?\d{{3,6}})*(?!\d|\.\d)")
+# 2026-12-18 consolidate-synthesize put a second lineage pair 60 characters past "chains", after
+# the chain itself blanked: "Supersession chains already handled by prior runs: fid
+# 5571→5576→5578 (NEST figure states), fid 3641→5573 (satellite-count experiment redesign)".
+# The gap may now span a list header and an item's gloss (up to 64 chars), but never a clause break
+# (newline, ";" or sentence punctuation), a claim verb, this-run wording or a first-person write —
+# so "Resolved previously; this time collapsed 4600 → 4601" and "Already resolved earlier, and
+# tonight I merged 4600 → 4601" stay claims.
+_PROSE_LINEAGE_GAP_STOP = re.compile(
+    rf"\b(?:{_PROSE_CLAIM_VERBS}|I|we|me|us|my|our|this|now|tonight|today|then)\b", re.IGNORECASE)
 _PROSE_LINEAGE_PAIRS = re.compile(
-    rf"{_PROSE_LINEAGE_WORD}[^\d\n]{{0,25}}(?:{_PROSE_LINEAGE_COUNT})?{_PROSE_PAIR}"
+    rf"{_PROSE_LINEAGE_WORD}(?P<gap>[^\d;.!?\n]{{0,64}})(?:{_PROSE_LINEAGE_COUNT})?{_PROSE_PAIR}"
     rf"(?:\s*[,;]\s*{_PROSE_PAIR})*", re.IGNORECASE)
+
+
+def _blank_lineage_pair_match(m: re.Match) -> str:
+    return m.group(0) if _PROSE_LINEAGE_GAP_STOP.search(m.group("gap")) else " "
+
+
 # The same pairs as a list under a header that names the lineage (2026-10-20 consolidate, cron review
 # #201): "Superseded chains already handled by store:" then "- 3837 → 3839 (spline push status)". The
 # header must introduce the list (a line ending in ":", or a markdown heading), and only a bullet that
@@ -3263,7 +3278,7 @@ def _blank_lineage_pairs(text: str) -> str:
     header, parenthesised anywhere on a line that names a lineage, or right before a lineage noun — so the arrow rule does not
     read "3837 → 3839" as a write. Only the pair itself is blanked: the rest of a bullet line can
     still carry a claim."""
-    lines = _PROSE_LINEAGE_PAIRS.sub(" ", _blank_settled_id_lists(text)).split("\n")
+    lines = _PROSE_LINEAGE_PAIRS.sub(_blank_lineage_pair_match, _blank_settled_id_lists(text)).split("\n")
     in_list = False
     for i, line in enumerate(lines):
         if in_list:
