@@ -619,12 +619,26 @@ def _without_execute_code_metadata(parsed: Any) -> Any:
     return cleaned
 
 
+# Every fact row fact_store returns carries retrieval_count, and each search raises it for the rows it
+# returns, so a replayed lookup never hashed the same and neither the streak nor the cycle detector saw
+# the loop (a cron run sent the same two searches ten times in a row). Dropped at any depth, but only
+# for fact_store: for any other tool the key can be real output.
+def _without_fact_store_counters(parsed: Any) -> Any:
+    if isinstance(parsed, dict):
+        return {k: _without_fact_store_counters(v) for k, v in parsed.items() if k != "retrieval_count"}
+    if isinstance(parsed, list):
+        return [_without_fact_store_counters(v) for v in parsed]
+    return parsed
+
+
 def _result_hash(result: str | None, tool_name: str = "") -> str:
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(result or "")
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
+    elif tool_name == "fact_store":
+        parsed = _without_fact_store_counters(parsed)
     return _sha256(_canonical_json(parsed))
 
 

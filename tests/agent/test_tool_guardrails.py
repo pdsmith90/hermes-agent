@@ -457,6 +457,80 @@ def test_other_tools_keep_duration_and_execution_count_as_real_output():
     assert controller.halt_decision is None, "a real change in duration_seconds/execution_count was treated as a replay"
 
 
+def _fact_rows(contents, counts):
+    return [{"fact_id": 5600 + i, "content": text, "category": "paper", "tags": "x", "trust_score": 0.5,
+             "retrieval_count": n, "helpful_count": 0, "valid_until": None}
+            for i, (text, n) in enumerate(zip(contents, counts))]
+
+
+def test_fact_store_cycle_ignores_the_retrieval_count_each_search_raises():
+    # fact_store rows carry retrieval_count, and every search raises it for the rows it returns,
+    # so a replayed search never hashed the same: a cron run sent the same two searches ten times
+    # in a row through three context compressions without the cycle guard firing once.
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    searches = (({"action": "search", "query": "heating campaign TEC validation", "limit": 3}, ("PAPER — a", "PROJECT — b")),
+                ({"action": "search", "query": "mascon ensemble uncertainty", "limit": 3}, ("LESSON — c", "PAPER — d")))
+    first_notice_call = None
+    calls = 0
+    for lap in range(10):
+        for args, contents in searches:
+            calls += 1
+            out = json.dumps({"results": _fact_rows(contents, (2 + lap, 15 + lap)), "count": 2})
+            notice = controller.observe_call("fact_store", args, out, failed=False).notice
+            if notice is not None and first_notice_call is None:
+                first_notice_call = calls
+                assert "cycle" in notice
+        if controller.halt_decision is not None:
+            break
+    assert first_notice_call == 6, "the third lap of a two-search replay must get the cycle notice"
+    assert controller.halt_decision is not None
+    assert controller.halt_decision.code == "identical_cycle_halt"
+
+
+def test_fact_store_identical_streak_ignores_retrieval_count_in_any_result_shape():
+    # list returns {"facts": [...]}, get returns {"fact": {...}}; in both the count moves when
+    # other calls ran in between, and the payload is otherwise the same.
+    for args, shape in (
+        ({"action": "list", "category": "memory-entry", "limit": 50},
+         lambda n: {"facts": _fact_rows(("MEMORY — a", "MEMORY — b"), (18 + n, 30 + n)), "count": 2}),
+        ({"action": "get", "fact_id": 5600},
+         lambda n: {"found": True, "fact": _fact_rows(("PROJECT — a",), (7 + n,))[0]}),
+    ):
+        controller = ToolCallGuardrailController(
+            ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=5)
+        )
+        for i in range(4):
+            controller.observe_call("fact_store", args, json.dumps(shape(i)), failed=False)
+            assert controller.halt_decision is None, f"halted early at {i}"
+        controller.observe_call("fact_store", args, json.dumps(shape(4)), failed=False)
+        assert controller.halt_decision is not None, "retrieval_count defeated the identical-call streak"
+        assert controller.halt_decision.code == "identical_call_streak_halt"
+
+
+def test_fact_store_streak_still_resets_when_the_facts_change():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=3)
+    )
+    args = {"action": "search", "query": "recent writes", "limit": 3}
+    for i in range(6):
+        out = json.dumps({"results": _fact_rows((f"PROJECT — fact {i}",), (i,)), "count": 1})
+        assert controller.observe_call("fact_store", args, out, failed=False).notice is None
+    assert controller.halt_decision is None, "different facts must not count as a replay"
+
+
+def test_other_tools_keep_retrieval_count_as_real_output():
+    # Only fact_store raises the count by being called; for any other tool a changed
+    # retrieval_count is part of the answer.
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=3)
+    )
+    args = {"fact_id": 5600}
+    for i in range(6):
+        out = json.dumps({"fact_id": 5600, "retrieval_count": 40 + i})
+        controller.observe_call("mcp_memory_usage_stats", args, out, failed=False)
+    assert controller.halt_decision is None, "a real change in retrieval_count was treated as a replay"
+
+
 def test_execute_code_replay_streak_notice_fires_on_warn_only_desktop_config():
     # #124072: on an interactive surface hard stops are off, so the appended notice is
     # the only signal the model gets. 186 no-op print("...") cells whose results differed
