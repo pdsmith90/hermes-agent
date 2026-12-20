@@ -7,12 +7,16 @@ does not reach:
 * the launchers the hardline floor peels (``wrappers._LAUNCHER_STR_OPERAND``: ``systemd-run``, ``chroot``,
   ``pkexec`` ...) and find's ``-exec`` actions: the program they run is read in their place;
 * ``source /dev/stdin`` / ``. /dev/fd/0``: the shell runs its stdin, as ``sh`` does;
+* ``xargs [-0] bash -c`` with no command string: each input item becomes the ``-c`` string, so the pipe's
+  text is the program, as for ``| bash``; with ``-I``/``-i``, a command string holding the replace string is
+  the same. An interpreter's ``-c``/``-e`` with no code, likewise;
 
 Each splice reads as the plain form, so the floor gives the verdict that form already gets. Heuristic
 hardening of the in-process approval floor, not a security boundary.
 """
 
 import re
+import shlex
 
 # A script argument that names the program's own stdin: `bash /dev/stdin`, `python3 - < <(curl …)`.
 STDIN_SCRIPT_PATH = r"(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)"
@@ -32,7 +36,7 @@ def is_spliced_program(name: str) -> bool:
     from approval.detection.patterns import _SHELL_NAMES
     from approval.detection.wrappers import _LAUNCHER_STR_OPERAND, _STRING_LAUNCHERS
 
-    return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS
+    return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS or name == "xargs"
             or name in _STRING_LAUNCHERS or name in _SHELL_NAMES)
 
 
@@ -73,6 +77,8 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
             return fd_fed
         stdin = name in _SOURCE_WORDS and bool(values) and values[0] in _STDIN_PATHS
         return (start, words[1][1], " \nsh", None) if stdin else None
+    if name == "xargs":
+        return _xargs_stdin_program(start, words, values)
     return None
 
 
@@ -86,4 +92,48 @@ def _fd_procsub_splice(text: str, start: int):
         fd = match.group(1)
         if re.search(rf"(?:<&\s*{fd}|/dev/fd/{fd}|/proc/self/fd/{fd})(?![\w/])", segment):
             return start, start + len(segment), " \nsh < " + segment[match.end() - 2:], None
+    return None
+
+
+def _xargs_stdin_program(start: int, words, values: list[str]):
+    """`xargs … bash -c` with no command string, or with one holding xargs's replace string: the input
+    items are the code."""
+    from approval.detection.patterns import (
+        _SHELL_NAMES, _argv_carried_program, _bash_exec_payload, _deobfuscate_shell_word_for_detection,
+        _interpreter_exec_flag, _interpreter_family, _shell_segment_tokens)
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    program = _argv_carried_program("xargs", values)
+    if program is None:
+        return None
+    replace = _xargs_replace_string(values[:program])
+    # Exec wrappers between xargs and the program (`xargs -0 timeout 5 bash -c`) run it too.
+    command = shlex.join(values[program:])
+    argv = _shell_segment_tokens(command, _wrapper_prefix_end(command, 0)) or values[program:]
+    name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower()
+    args = argv[1:]
+    family = _interpreter_family(name)
+    if name in _SHELL_NAMES:
+        found, code = _bash_exec_payload(args)
+    elif family is not None and (flag := _interpreter_exec_flag(family, args)):
+        found = True
+        code = next((args[k + 1] for k, arg in enumerate(args[:-1]) if arg == flag), None)
+    else:
+        return None
+    if not found or (code is not None and not (replace and replace in code)):
+        return None
+    return start, words[-1][1], " \n" + name, None
+
+
+def _xargs_replace_string(options: list[str]) -> str | None:
+    """The replace string xargs's -I / -i / --replace sets, or None."""
+    for index, option in enumerate(options):
+        if option == "-I" and index + 1 < len(options):
+            return options[index + 1]
+        if option.startswith("-I") and len(option) > 2:
+            return option[2:]
+        if option in ("-i", "--replace"):
+            return "{}"
+        if option.startswith(("-i", "--replace=")):
+            return option.partition("=")[2] if option.startswith("--") else option[2:]
     return None
