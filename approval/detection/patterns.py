@@ -1837,7 +1837,8 @@ def _single_command_detection_variants(
     # Payloads parsed from NORMALIZED text lost their escapes before their own quote expansion ran
     # (`bash -c "$'\\x72\\x6d' -rf /"` reached the patterns as `$'x72x6d'`). Parse the raw argument
     # too and treat it as new shell input; each payload is shorter than its source, so recursion ends.
-    for payload, payload_depth in _nested_payloads(_mask_quoted_newlines(command), eval_depth, capped):
+    # Unmasked: a line break inside eval code or a -c string separates its commands (fork, 2026-12-20).
+    for payload, payload_depth in _nested_payloads(command, eval_depth, capped):
         if payload != command:
             for variant in _command_detection_variants(payload, payload_depth, capped, floors=floors):
                 if fresh(variant):

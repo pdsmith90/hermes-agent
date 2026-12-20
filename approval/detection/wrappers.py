@@ -367,8 +367,14 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
     peeled = itertools.chain(
         _command_detection_variants(stripped, capped=capped, floors=True),
         carried_command_variants(stripped, capped)) if stripped != masked else ()
-    carried = carried_command_variants(_blank_literal_heredoc_bodies(command), capped)
-    for variant in itertools.chain(_command_detection_variants(command, capped=capped, floors=True), peeled, carried):
+    unmasked = _blank_literal_heredoc_bodies(command)
+    carried = carried_command_variants(unmasked, capped)
+    # The masked peel flattens the line breaks of a string the peeled shell runs (`xargs sh -c 'a<LF>reboot'`):
+    # when a wrapper was peeled and a quoted line break was masked, peel the unmasked text too (fork, 2026-12-20).
+    raw_carried = carried_command_variants(strip_wrapper_prefixes(unmasked), capped) if (
+        stripped != masked and unmasked != masked) else ()
+    for variant in itertools.chain(_command_detection_variants(command, capped=capped, floors=True), peeled, carried,
+                                   raw_carried):
         for candidate in (variant, dequote_rm_operands(variant) if "rm" in variant.lower() else variant):
             if candidate not in seen:
                 seen.add(candidate)
