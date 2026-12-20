@@ -14,6 +14,8 @@ import re
 from hermes_time import now as _hermes_now
 from typing import Optional
 
+from cron.scheduler_failure_copy import script_failure_summary
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
 
@@ -195,8 +197,10 @@ def _inject_context_from(
             if source_components is not None:
                 source_components.append(("upstream job output", latest_output, False))
             if is_self:
+                from cron.delivery_outcome import previous_output_delivery_note
+                intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
                 prompt = _prepend_context_block(
-                    prompt, "Your previous run's output", _SELF_CONTEXT_INTRO, latest_output)
+                    prompt, "Your previous run's output", intro, latest_output)
             else:
                 prompt = _prepend_context_block(
                     prompt, f"Output from job '{source_job_id}'", _UPSTREAM_CONTEXT_INTRO,
@@ -319,7 +323,7 @@ def _run_time_line(job: Optional[dict] = None) -> str:
 def _build_job_prompt(
     job: dict, prerun_script: Optional[tuple] = None, extra_prompt: Optional[str] = None,
     runtime_data_prompt: Optional[str] = None,
-) -> str:
+) -> Optional[str]:
     """Build the effective prompt for a cron job, optionally loading skills first.
     ``prerun_script``: cached ``(success, stdout)`` from a script the caller already ran (wake-gate
     check) — skips re-execution. ``extra_prompt``: user-authored per-run ``## Run Context`` for this
@@ -354,15 +358,24 @@ def _build_job_prompt(
                 interpreter=job.get("interpreter")))
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
-        if script_output:
-            source_components.append(("pre-run script output", str(script_output), False))
-        heading, intro = (
-            ("Script Output", "The following data was collected by a pre-run script. "
-                              "Use it as context for your analysis.")
-            if success
-            else ("Script Error", "The data-collection script failed. Report this to the user.")
-        )
-        prompt = _prepend_context_block(prompt, heading, intro, script_output)
+        if success:
+            heading, intro, body = (
+                "Script Output", "The following data was collected by a pre-run script. "
+                                 "Use it as context for your analysis.", script_output)
+        else:
+            # The model is told to report this and its reply is delivered to chat, so the captured
+            # stderr (a traceback carrying the script's own command line, credentials included)
+            # stays on this host: the full text goes to the local log, the model gets one vetted
+            # line (#156227).
+            logger.warning("Cron job '%s': pre-run script failed: %s", job.get("id"), script_output)
+            heading, intro, body = (
+                "Script Error", "The data-collection script failed. Report this to the user; its "
+                                "full output is in the Hermes log on this machine (`hermes logs errors`).",
+                script_failure_summary(script_output))
+        # FORK: the scanner attributes (and may neutralize) what the prompt carries: the body.
+        if body:
+            source_components.append(("pre-run script output", str(body), False))
+        prompt = _prepend_context_block(prompt, heading, intro, body)
         has_injected_data = True
 
     prompt, _ctx_injected = _inject_context_from(
