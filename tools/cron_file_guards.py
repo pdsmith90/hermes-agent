@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from agent.tool_result_classification import GUARDRAIL_REFUSAL_KEY
+from tools.results import GUARDRAIL_REFUSAL_KEY
 
 # The frames cron.scheduler.run_job stamps around a finished run's prompt and response
 # (cron/scheduler_prompt.py). Restated, not imported: that module loads the scheduler.
@@ -41,8 +41,8 @@ def _in_cron_session() -> bool:
 
 
 def _on_this_host(task_id: str) -> bool:
-    from tools.environments.sandbox_scope import hosted_scope
-    from tools.file_tools_paths import _terminal_env_type_for_task
+    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.workspace_paths import _terminal_env_type_for_task
     return hosted_scope() is None and _terminal_env_type_for_task(task_id).strip() == "local"
 
 

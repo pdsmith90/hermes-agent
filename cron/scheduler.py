@@ -490,7 +490,7 @@ def _resolve_cron_disabled_toolsets(cfg: dict) -> list[str]:
     # cron_mode=approve the tool genuinely works. The code_execution toolset contains ONLY
     # execute_code, so unlike a "memory" entry this cannot strip anything else.
     try:
-        from tools.approval_context import _get_cron_approval_mode
+        from approval.context import _get_cron_approval_mode
         if _get_cron_approval_mode() == "deny":
             disabled.append("code_execution")
     except Exception:

@@ -747,7 +747,7 @@ def _stage_review_write_to_protected(targets, build_staging) -> Optional[str]:
             protected.append(f"'{name}' is {reason}")
     if not protected:
         return None
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     payload, gist = build_staging(wa)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({
