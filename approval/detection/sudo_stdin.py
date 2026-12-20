@@ -38,6 +38,12 @@ _ENV_EXPANSION_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 # same simple command, by a short bundle holding S or a --st... long option.
 _SUDO_STDIN_FALLBACK_RE = re.compile(r"\bsudo(?:edit)?\b[^;&|\n]*?\s['\"]*-(?:[A-Za-z]*S|-st)")
 
+# Fork backstop (pds's whole-text rule): `sudo -S` right after a separator anywhere in the text, so a
+# string the walk does not unwrap still blocks (`ssh h 'echo pw | sudo -S ls'`, `nsenter … sh -c`,
+# `python3 -c 'os.system(…)'`). Case-sensitive (`sudo -s` is a shell), and a `$(` or backtick is not a
+# start here (`echo '$(sudo -S x)'` is quoted text; a real substitution is read by the walk).
+_SUDO_STDIN_BACKSTOP_RE = re.compile(r"(?:^|[;&|\n])\s*sudo\s+(?:-S|--stdin)\b")
+
 
 def _sudo_requests_stdin(segment: str) -> bool:
     """Whether the simple command *segment*, starting at a sudo/sudoedit word, sets ``-S`` before
@@ -143,6 +149,8 @@ def _scan(command: str) -> tuple:
         for start in _wrapper_chain_sudo_starts(variant):
             if _sudo_requests_stdin(_shell_command_segment(variant, start)):
                 return (True, SUDO_STDIN_DESCRIPTION)
+    if _SUDO_STDIN_BACKSTOP_RE.search(_normalize_command_for_detection(command)):
+        return (True, SUDO_STDIN_DESCRIPTION)
     # eval code nested past the carrier depth was not inspected: fail closed like the hardline floor.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
 
