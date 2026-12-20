@@ -6,6 +6,7 @@ does not reach:
 
 * the launchers the hardline floor peels (``wrappers._LAUNCHER_STR_OPERAND``: ``systemd-run``, ``chroot``,
   ``pkexec`` ...) and find's ``-exec`` actions: the program they run is read in their place;
+* ``env -S 'bash -s'``: the split string is the program;
 * ``source /dev/stdin`` / ``. /dev/fd/0``: the shell runs its stdin, as ``sh`` does;
 * ``xargs [-0] bash -c`` with no command string: each input item becomes the ``-c`` string, so the pipe's
   text is the program, as for ``| bash``; with ``-I``/``-i``, a command string holding the replace string is
@@ -36,8 +37,8 @@ def is_spliced_program(name: str) -> bool:
     from approval.detection.patterns import _SHELL_NAMES
     from approval.detection.wrappers import _LAUNCHER_STR_OPERAND, _STRING_LAUNCHERS
 
-    return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS or name == "xargs"
-            or name in _STRING_LAUNCHERS or name in _SHELL_NAMES)
+    return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS or name == "env"
+            or name == "xargs" or name in _STRING_LAUNCHERS or name in _SHELL_NAMES)
 
 
 def carrier_splice(text: str, start: int, name: str):
@@ -77,6 +78,8 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
             return fd_fed
         stdin = name in _SOURCE_WORDS and bool(values) and values[0] in _STDIN_PATHS
         return (start, words[1][1], " \nsh", None) if stdin else None
+    if name == "env":
+        return _env_split_splice(text, start, words)
     if name == "xargs":
         return _xargs_stdin_program(start, words, values)
     return None
@@ -93,6 +96,15 @@ def _fd_procsub_splice(text: str, start: int):
         if re.search(rf"(?:<&\s*{fd}|/dev/fd/{fd}|/proc/self/fd/{fd})(?![\w/])", segment):
             return start, start + len(segment), " \nsh < " + segment[match.end() - 2:], None
     return None
+
+
+def _env_split_splice(text: str, start: int, words):
+    from approval.detection.env_split import _env_split_payload
+    from approval.detection.patterns import _shell_command_segment, _shell_segment_tokens
+
+    tokens = _shell_segment_tokens(_shell_command_segment(text, start), 0)
+    payload = _env_split_payload(tokens) if tokens else None
+    return (start, words[-1][1], " \n" + payload, None) if payload else None
 
 
 def _xargs_stdin_program(start: int, words, values: list[str]):
