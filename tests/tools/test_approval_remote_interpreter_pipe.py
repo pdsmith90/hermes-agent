@@ -7,7 +7,7 @@ An interpreter given a script or module (``python3 -m json.tool``) only reads st
 """
 import pytest
 
-from tools.approval_detection import detect_dangerous_command
+from approval.detection.patterns import detect_dangerous_command
 
 
 @pytest.mark.parametrize("command", [

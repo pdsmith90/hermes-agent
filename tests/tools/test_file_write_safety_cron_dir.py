@@ -15,8 +15,8 @@ import os
 
 import pytest
 
-import tools.file_tools as ft
-import tools.file_tools_write_guards as wg  # the sensitive-path guard and its home lookup live here since the 2026-09-18 sync
+import tools.builtin.files.tool as ft
+import tools.builtin.files.guards as wg  # the sensitive-path guard and its home lookup (tools/builtin/files/ since 2026-12-11)
 
 
 @pytest.fixture

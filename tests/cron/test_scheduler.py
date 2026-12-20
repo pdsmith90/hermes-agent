@@ -2684,14 +2684,14 @@ class TestCronDisabledToolsets:
     def test_code_execution_hidden_when_approvals_deny(self):
         from unittest.mock import patch
         from cron.scheduler import _resolve_cron_disabled_toolsets
-        with patch("tools.approval_context._get_cron_approval_mode", return_value="deny"):
+        with patch("approval.context._get_cron_approval_mode", return_value="deny"):
             assert "code_execution" in _resolve_cron_disabled_toolsets({})
 
     def test_code_execution_kept_when_approvals_allow(self):
         """A deliberately trusted cron profile must keep a tool that works."""
         from unittest.mock import patch
         from cron.scheduler import _resolve_cron_disabled_toolsets
-        with patch("tools.approval_context._get_cron_approval_mode", return_value="approve"):
+        with patch("approval.context._get_cron_approval_mode", return_value="approve"):
             assert "code_execution" not in _resolve_cron_disabled_toolsets({})
 
     def test_denylist_never_strips_memory_provider_tools(self):

@@ -14,7 +14,7 @@ import pytest
 from cron.scheduler import _CronRunScope
 from gateway.session_context import CRON_FACT_STORE_READ_ONLY
 from plugins.memory.holographic import HolographicMemoryProvider
-from tools.daemon_pool import DaemonThreadPoolExecutor
+from agent.daemon_pool import DaemonThreadPoolExecutor
 
 
 @pytest.fixture

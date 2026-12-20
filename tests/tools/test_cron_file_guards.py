@@ -16,9 +16,9 @@ import json
 
 import pytest
 
-import tools.file_tools as ft
-import tools.file_tools_paths as ftp
-from agent.tool_result_classification import is_guardrail_refusal
+import tools.builtin.files.tool as ft
+import terminal_backends.workspace_paths as ftp
+from tools.results import is_guardrail_refusal
 from cron import scheduler as sched
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _RESPONSE_FRAME, _RESPONSE_HEADING, _RESPONSE_TERMINATOR)
@@ -298,7 +298,7 @@ def test_a_task_on_another_filesystem_is_left_alone(report, home, backend, monke
 
 
 def test_a_hosted_task_is_left_alone(report, home, monkeypatch):
-    from tools.environments import sandbox_scope
+    from terminal_backends import hosted_scope as sandbox_scope
     monkeypatch.setattr(sandbox_scope, "hosted_scope", lambda: object())
     assert guards.home_search_refusal(str(home), "task") is None
     assert guards.report_prompt_read_refusal(str(report), 1, 2000, "task") is None

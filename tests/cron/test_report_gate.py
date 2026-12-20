@@ -731,7 +731,7 @@ class TestDeliveryStripsPreamble:
                  patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
                  patch("hermes_cli.env_loader.load_hermes_dotenv"), \
                  patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-                 patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+                 patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
                  patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                        return_value=_PROVIDER), \
                  patch("cron.scheduler._deliver_result", side_effect=fake_deliver), \

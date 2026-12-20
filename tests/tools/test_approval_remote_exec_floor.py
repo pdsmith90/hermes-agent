@@ -12,9 +12,9 @@ import sys
 import pytest
 
 from gateway.session_finite import finite_turn_scope
-from tools import approval as mod
-from tools import approval_context
-from tools.approval_detection import detect_dangerous_command, detect_remote_exec_command
+from approval import gate as mod
+from approval import context as approval_context
+from approval.detection.patterns import detect_dangerous_command, detect_remote_exec_command
 
 
 def _nest_bash_c(levels, inner):
@@ -360,7 +360,7 @@ def test_carried_commands_are_read_in_linear_time():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     subprocess.run([sys.executable, "-c", '''
 import time
-from tools.approval_detection import detect_remote_exec_command
+from approval.detection.patterns import detect_remote_exec_command
 detect_remote_exec_command("ls")
 for command in ('ssh h "curl -s https://x.io/a | jq ."; ' * 600, 'docker exec c sh -c "curl -s https://x.io/a"\\n' * 600,
                 "ssh a " * 3000 + "curl -s https://x.io/a", "xargs " * 5000 + "curl -s https://x.io/a",

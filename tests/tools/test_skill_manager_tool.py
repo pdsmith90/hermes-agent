@@ -1017,7 +1017,7 @@ class TestExternalSkillMutations:
         """Fork policy: the review fork's content writes to a skill it did not create (here pinned
         and user-owned) are staged for approval, one pending record per call; nothing is written,
         and a foreground patch of the same skill still applies directly."""
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         from tools.skill_manager_guards import mark_background_review_skill_read
 
         with _skill_dir(tmp_path), \
@@ -1093,7 +1093,7 @@ class TestExternalSkillMutations:
         assert "Do the alias thing." not in skill_md.read_text(encoding="utf-8")
 
     def test_a_staged_batch_is_one_pending_record_and_approval_applies_it(self, tmp_path):
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         from tools.skill_manager_guards import mark_background_review_skill_read
         from tools.skill_manager_tool import apply_skill_pending
 
