@@ -1398,8 +1398,19 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             self._persist_oauth_metadata_if_changed()
         finally:
             if resource_lock_released:
+                # MUST precede the aclose() below: that finalization runs the SDK generator's own
+                # ``async with self.context.lock`` exit, which releases; with the lock still
+                # released here it would push a Semaphore(1, max_value=1) past max and raise.
                 with anyio.CancelScope(shield=True):
                     await self.context.lock.acquire()
+            # FORK: close the inner generator HERE, in the task that opened it. The SDK holds
+            # ``async with self.context.lock`` across its yields, so an inner generator left
+            # suspended is finalized later by the GC, on a different task, and the lock stays held
+            # until then: every later auth flow blocks until the connect timeout. httpx closes an
+            # auth_flow whenever the request ends early, so this is a common path (it took out
+            # `consensus` on every cron run of 2026-08-27). aclose() on an exhausted generator is a
+            # no-op. Still unfixed upstream (tests/tools/mcp/test_mcp_oauth_early_close.py).
+            await inner.aclose()
         if retry_after_concurrent_auth:
             yield request
             self._persist_oauth_metadata_if_changed()
