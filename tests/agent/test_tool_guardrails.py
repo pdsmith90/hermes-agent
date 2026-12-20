@@ -545,20 +545,23 @@ def test_fact_store_cycle_ignores_the_retrieval_count_each_search_raises():
     searches = (({"action": "search", "query": "heating campaign TEC validation", "limit": 3}, ("PAPER — a", "PROJECT — b")),
                 ({"action": "search", "query": "mascon ensemble uncertainty", "limit": 3}, ("LESSON — c", "PAPER — d")))
     first_notice_call = None
+    steer = None
     calls = 0
     for lap in range(10):
         for args, contents in searches:
             calls += 1
             out = json.dumps({"results": _fact_rows(contents, (2 + lap, 15 + lap)), "count": 2})
-            notice = controller.observe_call("fact_store", args, out, failed=False).notice
-            if notice is not None and first_notice_call is None:
+            observation = controller.observe_call("fact_store", args, out, failed=False)
+            if observation.notice is not None and first_notice_call is None:
                 first_notice_call = calls
-                assert "cycle" in notice
-        if controller.halt_decision is not None:
+                assert "cycle" in observation.notice
+            steer = steer or observation.steer
+        if steer is not None:
             break
     assert first_notice_call == 6, "the third lap of a two-search replay must get the cycle notice"
-    assert controller.halt_decision is not None
-    assert controller.halt_decision.code == "identical_cycle_halt"
+    # Upstream #96247: the loop guard steers the turn and never halts it.
+    assert steer is not None and steer.code == "identical_cycle_steer"
+    assert controller.halt_decision is None
 
 
 def test_fact_store_identical_streak_ignores_retrieval_count_in_any_result_shape():
@@ -574,11 +577,12 @@ def test_fact_store_identical_streak_ignores_retrieval_count_in_any_result_shape
             ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=5)
         )
         for i in range(4):
-            controller.observe_call("fact_store", args, json.dumps(shape(i)), failed=False)
-            assert controller.halt_decision is None, f"halted early at {i}"
-        controller.observe_call("fact_store", args, json.dumps(shape(4)), failed=False)
-        assert controller.halt_decision is not None, "retrieval_count defeated the identical-call streak"
-        assert controller.halt_decision.code == "identical_call_streak_halt"
+            observation = controller.observe_call("fact_store", args, json.dumps(shape(i)), failed=False)
+            assert observation.steer is None, f"steered early at {i}"
+        steer = controller.observe_call("fact_store", args, json.dumps(shape(4)), failed=False).steer
+        assert steer is not None, "retrieval_count defeated the identical-call streak"
+        # Upstream #96247: the loop guard steers the turn and never halts it.
+        assert steer.code == "identical_call_streak_steer" and controller.halt_decision is None
 
 
 def test_fact_store_streak_still_resets_when_the_facts_change():
