@@ -36,7 +36,7 @@ def test_ssh_password_auth_silent_when_a_config_file_is_unreadable(monkeypatch):
 
 def test_ssh_password_auth_default_warns_when_everything_readable(monkeypatch):
     monkeypatch.setattr(audit, "_iter_sshd_config_lines", lambda: ["UsePAM yes"])
-    monkeypatch.setattr(audit, "_sshd_config_unreadable", lambda: [])
+    monkeypatch.setattr(audit, "_sshd_config_unreadable", list)
     assert "no explicit directive" in audit._ssh_password_auth_enabled()
 
 

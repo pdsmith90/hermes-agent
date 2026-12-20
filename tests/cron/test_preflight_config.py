@@ -371,7 +371,7 @@ class TestDeliveryPlatform:
             cron_jobs.save_jobs([job])
             with patch("gateway.config.load_gateway_config",
                        side_effect=AssertionError("gateway config loaded")):
-                success, output, final_response, error, agent_constructed = \
+                success, _output, _final_response, error, agent_constructed = \
                     _run_job_patched(job, tmp_path)
 
         assert success is True, f"deliver=none was blocked: {error}"

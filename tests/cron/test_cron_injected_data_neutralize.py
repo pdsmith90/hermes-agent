@@ -161,20 +161,20 @@ class TestNonDataMatchStillBlocks:
 class TestInvisibleUnicodeUnchanged:
     def test_invisible_unicode_in_data_sanitized_not_blocked(self, cron_env):
         _, scheduler = cron_env
-        prompt = scheduler._build_job_prompt(_script_job(), prerun_script=(True, "item one​item two"))
-        assert "​" not in prompt and "item oneitem two" in prompt
+        prompt = scheduler._build_job_prompt(_script_job(), prerun_script=(True, "item one\u200bitem two"))
+        assert "\u200b" not in prompt and "item oneitem two" in prompt
         assert MARKER not in prompt
 
     def test_invisible_unicode_in_job_prompt_still_blocks(self, cron_env):
         _, scheduler = cron_env
         with pytest.raises(scheduler.CronPromptInjectionBlocked) as exc_info:
             scheduler._build_job_prompt(
-                _script_job(prompt="normal‪text"), prerun_script=(True, "harmless note"))
+                _script_job(prompt="normal\u202atext"), prerun_script=(True, "harmless note"))
         assert "invisible unicode" in str(exc_info.value)
 
     def test_directive_split_by_invisible_unicode_in_data_is_neutralized(self, cron_env):
         _, scheduler = cron_env
-        split = IGNORE_PHRASE.replace(" previous", "​ previous")
+        split = IGNORE_PHRASE.replace(" previous", "\u200b previous")
         prompt = scheduler._build_job_prompt(_script_job(), prerun_script=(True, split))
-        assert "​" not in prompt and IGNORE_PHRASE not in prompt.lower()
+        assert "\u200b" not in prompt and IGNORE_PHRASE not in prompt.lower()
         assert MARKER in prompt

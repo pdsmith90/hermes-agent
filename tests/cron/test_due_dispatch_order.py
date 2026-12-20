@@ -19,7 +19,7 @@ These tests pin the ordering contract:
 """
 
 import pytest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from cron.jobs import (
     get_due_jobs,
@@ -29,7 +29,7 @@ from cron.jobs import (
 )
 
 # Pinned "now": deliberately mid-morning so a backed-up night sits behind it.
-FIXED_NOW = datetime(2026, 6, 22, 4, 30, 0, tzinfo=timezone.utc)
+FIXED_NOW = datetime(2026, 6, 22, 4, 30, 0, tzinfo=UTC)
 
 DAILY_GRACE = _compute_grace_seconds({"kind": "cron", "expr": "5 2 * * *"})
 

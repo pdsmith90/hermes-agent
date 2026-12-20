@@ -34,7 +34,7 @@ def test_local_alias_without_a_learned_window_does_not_warn(monkeypatch, caplog)
     from agent import model_metadata
     monkeypatch.setattr(context_pin, "_warned_pins", set())
     monkeypatch.setattr(model_metadata, "get_cached_context_length", lambda model, base_url, **kw: None)
-    monkeypatch.setattr(model_metadata, "_load_model_metadata_disk_cache", lambda: {})
+    monkeypatch.setattr(model_metadata, "_load_model_metadata_disk_cache", dict)
     local = "http://127.0.0.1:18000/v1"
     assert context_pin.advertised_context_length("qwen36-27b-cron", local) is None
     with caplog.at_level(logging.WARNING, logger="agent.context_pin"):
