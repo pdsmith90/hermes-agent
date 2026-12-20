@@ -446,6 +446,26 @@ class TestProseCheckPure:
         problems, _ = _prose_check(resp, [], [], [], [], [])
         assert problems == []
 
+    @pytest.mark.parametrize("resp", [
+        # 2026-12-20 consolidate-synthesize (cron review #337): 5656 was daily-review's write that night
+        "**Open questions queued:** 0 new (fid 5656 covers the remaining gap; no additional gaps identified).",
+        "Lessons stored: 0 — fid 3257 already covers it",
+        "Facts removed: zero; fid 3631 stays",
+    ])
+    def test_a_zero_count_after_the_verb_names_existing_facts(self, resp):
+        problems, _ = _prose_check(resp, [], [], [], [], [])
+        assert problems == []
+
+    @pytest.mark.parametrize("claim, fid", [
+        ("bumped helpful 0 → 1 on fid 3990", "3990"),
+        ("Stored: 03 new, fid 3743", "3743"),
+        ("stored 05 papers as fid 3741", "3741"),
+        ("Queued: 0 new hypotheses, then stored fid 3742", "3742"),
+    ])
+    def test_a_non_zero_or_later_verb_is_still_a_claim(self, claim, fid):
+        problems, _ = _prose_check(claim, [], [], [], [], [])
+        assert len(problems) == 1 and fid in problems[0] and "recorded no such write" in problems[0]
+
     @pytest.mark.parametrize("claim", [
         "bumped fid 3316 (shared-scratchpad lesson already stored)",  # 2026-10-06: a real phantom bump
         "stored facts 3740, 3741 from tonight's papers",

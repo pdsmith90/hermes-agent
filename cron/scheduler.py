@@ -3005,6 +3005,12 @@ _PROSE_BARE_LIST = r"\d{3,6}(?!\d|-\d)(?:\s*[,/]\s*\d{3,6}(?!\d|-\d))*"
 # both of fids 3990 and 3991" and "Merged duplicates of fid 3990" stay claims.
 # A negation right before the verb denies it like one in the gap: "no stored fact answers it; fid 3832
 # confirms …" (2026-10-23 consolidate-synthesize, cron review #198) read 3832, not a write that night.
+# A zero count as the first word after the verb denies it the same way: "**Open questions queued:** 0 new
+# (fid 5656 covers the remaining gap …)" (2026-12-20 consolidate-synthesize, cron review #337; 5656 was
+# daily-review's write that night). "05" and "0,5" are not a zero count ("0.5" never reaches a fid: the
+# gap stops at a period), so "stored 05 papers as fid 3741" stays a claim. A verb whose object opens with
+# a bare 0 ("bumped 0 → 1 on fid 3990") now reads as no write; a count named first ("bumped helpful 0 → 1
+# on fid 3990") is still a claim.
 # A negation denies the verb only as the first word after it ("stored:** None new — fid 3257",
 # "removed nothing; fid 3631"): inside an aside it qualifies the write instead, so "Stored (no
 # duplicate) fid 3990" and "Created, not merged, fid 3990" stay claims (2026-10-23 review).
@@ -3034,7 +3040,7 @@ _PROSE_CLAIM_BEFORE = re.compile(
     rf"\b(?P<verb>{_PROSE_CLAIM_VERBS})\b"
     rf"(?!\s+{_PROSE_DERIVED_NOUNS}\s+of\b)"
     rf"(?!\s+(?:to|into|onto)\s+{_PROSE_BRANCHES}\b)"
-    rf"(?![\s:*_—–-]*(?:none|no|nothing|not)\b)"
+    rf"(?![\s:*_—–-]*(?:(?:none|no|nothing|not|zero)\b|0(?![\w.,])))"
     rf"(?:(?!{_PROSE_REFERENCE}\s+(?:{_PROSE_FID_TOKEN})?\d)(?!{_PROSE_FID_POINTER})[^.\n\"“”]){{0,25}}?"
     rf"(?:{_PROSE_FID_TOKEN}(?P<ids>{_PROSE_ID_LIST})"
     rf"|(?<![\w./-])(?P<bare>\d{{3,6}}(?!\d|-\d)(?:\s*(?:[,/]|and|&)\s*\d{{3,6}}(?!\d|-\d))*)(?=\s+{_PROSE_REFERENCE}))",
