@@ -38,6 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
+from approval.detection.stdin_programs import carrier_splice, is_spliced_program
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -2357,11 +2358,11 @@ def _carried_command_text(command: str) -> tuple[str, list[str]]:
     # A carrier inside another one's text (`ssh a "ssh b …"`, `$(ssh …)` in an argument) is read at the next level.
     carriers = sorted((start, name) for start, _, word in _iter_shell_command_word_spans(text)
                       if (name := os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
-                          .removesuffix(".exe")) in _ARGV_CARRIERS or name in _STRING_CARRIERS)
+                          .removesuffix(".exe")) in _ARGV_CARRIERS or name in _STRING_CARRIERS or is_spliced_program(name))
     for start, name in carriers:
         if start < cursor:
             continue
-        splice = _carried_splice(text, start, name)
+        splice = carrier_splice(text, start, name)  # fork (2026-12-20): stdin_programs reads more carriers first
         if splice is None:
             continue
         if splice[3] is not None:

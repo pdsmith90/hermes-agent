@@ -8,8 +8,8 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
-  plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
-  ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
+  plus wrapper-peeled spellings of ``sh -c`` payloads and the argv of ``find -exec``. Computed strings
+  (``sh -c "$(...)"``, ``echo cmd | sh``) are out of reach for a static scan.
 
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
@@ -17,6 +17,7 @@ This is heuristic hardening of the in-process approval floor, not a security bou
 import itertools
 import os
 import re
+import shlex
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -26,8 +27,46 @@ _WRAPPER_WORDS = frozenset({
     "prlimit", "flock", "unbuffer", "screen",
 })
 
-# Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.
-_WRAPPER_LEADING_POSITIONALS = {"flock": 1}
+# Fork (2026-12-20): launchers that run their trailing argv as a program, in another namespace, unit, root,
+# user or tracer (`nsenter -t 1 -m reboot`, `systemd-run reboot`, `chroot / reboot`). Each runs the program
+# as the plain command would, so the floor peels them like the wrappers above. Options that take a separate
+# value word, from each tool's --help; an optional value (`nsenter -m[=file]`) only ever attaches.
+_LAUNCHER_STR_OPERAND = {
+    "nsenter": {"-t", "-S", "-G", "-N", "-W", "--target", "--setuid", "--setgid", "--net-socket", "--wdns"},
+    "unshare": {"-l", "-R", "-w", "-S", "-G", "--load-interp", "--propagation", "--root", "--wd", "--setuid",
+                "--setgid", "--map-user", "--map-group", "--map-users", "--map-groups", "--owner", "--setgroups",
+                "--monotonic", "--boottime"},
+    "systemd-run": {"-H", "-M", "-C", "-u", "-p", "-E", "--host", "--machine", "--capsule", "--unit", "--property",
+                    "--description", "--slice", "--expand-environment", "--service-type", "--uid", "--gid", "--nice",
+                    "--working-directory", "--root-directory", "--setenv", "--output", "--json", "--job-mode",
+                    "--background", "--path-property", "--socket-property", "--on-active", "--on-boot",
+                    "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--timer-property"},
+    "run0": {"-u", "-g", "-D", "--machine", "--unit", "--property", "--description", "--slice", "--user", "--group",
+             "--nice", "--chdir", "--setenv", "--background", "--shell-prompt-prefix", "--lightweight", "--area"},
+    "pkexec": {"--user"},
+    "setpriv": {"--ambient-caps", "--inh-caps", "--bounding-set", "--ruid", "--euid", "--rgid", "--egid", "--reuid",
+                "--regid", "--groups", "--securebits", "--pdeathsig", "--ptracer", "--selinux-label",
+                "--apparmor-profile", "--landlock-access", "--landlock-rule", "--seccomp-filter"},
+    "chroot": {"--groups", "--userspec"},
+    "chrt": {"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"},
+    "fakeroot": {"-l", "-s", "-i", "-b", "--lib", "--faked"},
+    "systemd-inhibit": {"--json", "--what", "--who", "--why", "--mode"},
+    "dbus-run-session": {"--config-file", "--dbus-daemon"},
+    "xvfb-run": {"-e", "-f", "-n", "-p", "-s", "-w", "--error-file", "--auth-file", "--server-num",
+                 "--xauth-protocol", "--server-args", "--wait"},
+    "strace": {"-a", "-b", "-e", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X", "-E"},
+    # moreutils' chronic, firejail (its options attach with `=`) and the personality launchers take none.
+    "chronic": set(), "firejail": set(), "linux32": set(), "linux64": set(), "setarch": set(), "taskset": set(),
+}
+_LAUNCHER_QUERY_OPTIONS = {
+    "taskset": {"-p", "--pid"}, "chrt": {"-p", "--pid", "-m", "--max"}, "setarch": {"--list", "--show"},
+    "setpriv": {"-d", "--dump", "--list-caps"}, "systemd-inhibit": {"--list"},
+    "run0": {"-K", "--remove-timestamp", "-v", "--validate"},
+}
+
+# Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first,
+# `chroot /mnt reboot` changes root, `taskset 0x1 reboot` / `chrt 10 reboot` / `setarch x86_64 reboot` set it up.
+_WRAPPER_LEADING_POSITIONALS = {"flock": 1, "chroot": 1, "taskset": 1, "chrt": 1, "setarch": 1}
 
 _MULTI_CALL_WORDS = frozenset({"busybox", "toybox"})
 
@@ -67,6 +106,9 @@ _WRAPPER_QUERY_OPTIONS = {
     # `sudo -k cmd` / `--reset-timestamp cmd` still run cmd; only these modes take no command.
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
 }
+_WRAPPER_WORDS = _WRAPPER_WORDS | _LAUNCHER_STR_OPERAND.keys()
+_WRAPPER_STR_OPERAND.update(_LAUNCHER_STR_OPERAND)
+_WRAPPER_QUERY_OPTIONS.update(_LAUNCHER_QUERY_OPTIONS)
 
 # screen's list modes, `-ls` / `-list` / `-wipe` (also after no-value flags, `-dls`): screen walks the word
 # itself, not getopt, and reads the next word as a session-name filter (`screen -list reboot`), never a program.
@@ -310,16 +352,88 @@ def _carried_payloads(command: str):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name not in ("env", "su", "runuser"):
+            if name not in ("env", "su", "runuser", "find") and name not in _STRING_LAUNCHERS:
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
             tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
             if not tokens:
                 continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])
-            if payload:
+            if name == "find":
+                yield from find_exec_commands(tokens[1:])
+                continue
+            payload = (_env_split_payload(tokens) if name == "env"
+                       else _su_command_payload(tokens[1:]) if name in ("su", "runuser") else None)
+            if payload or (payload := launcher_command(name, tokens[1:])):
                 yield payload
+
+
+_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# Fork (2026-12-20): launchers that run a command string, or an argv the peel cannot reach (launcher_command).
+_STRING_LAUNCHERS = frozenset({"watch", "script", "sg", "tmux", "runuser"})
+_WATCH_VALUED = frozenset({"-n", "-q", "--interval", "--equexit"})
+_TMUX_NEW_COMMANDS = frozenset({"new-session", "new", "new-window", "neww", "split-window", "splitw", "run-shell",
+                                "run", "respawn-pane", "respawnp", "respawn-window", "respawnw"})
+_TMUX_VALUED = frozenset("cefFlnpstxyLS")
+
+
+def launcher_command(name: str, args: list[str]) -> str | None:
+    """The shell text a string launcher runs (fork, 2026-12-20): `watch CMD…` and tmux's `new-session CMD…`
+    join their words into a `sh -c` string, `script -c CMD` and `sg GROUP -c CMD` (or `sg GROUP CMD…`) run
+    one, and `runuser -u USER CMD…` runs an argv. None for any other word or shape."""
+    from approval.detection.patterns import _su_carried  # health: allow PLC0415 -- patterns reads this module's tables lazily, as every helper here reads patterns
+
+    if name == "runuser":
+        command, program = _su_carried(args, True)
+        return shlex.join(args[program:]) if command is None and program is not None else None
+    if name == "watch":
+        index = 0
+        while index < len(args) and args[index].startswith("-") and args[index] != "--":
+            index += 2 if args[index] in _WATCH_VALUED else 1
+        index += index < len(args) and args[index] == "--"
+        return " ".join(args[index:]) or None
+    if name == "script":
+        for index, arg in enumerate(args):
+            if arg.startswith("--command="):
+                return arg.partition("=")[2] or None
+            if arg == "--command" or (re.fullmatch(r"-[a-zA-Z]*c.*", arg) and not arg.startswith("--")):
+                attached = arg[arg.index("c") + 1:] if arg != "--command" else ""
+                return attached or (args[index + 1] if index + 1 < len(args) else None)
+        return None
+    if name == "sg":
+        rest = args[1:] if args and args[0] == "-" else args
+        if len(rest) > 2 and rest[1] == "-c":
+            return rest[2]
+        return " ".join(rest[1:]) or None
+    if name == "tmux":
+        index = next((k for k, arg in enumerate(args) if arg in _TMUX_NEW_COMMANDS), None)
+        if index is None:
+            return None
+        index += 1
+        while index < len(args) and args[index].startswith("-") and args[index] != "--":
+            index += 2 if args[index][-1] in _TMUX_VALUED else 1
+        index += index < len(args) and args[index] == "--"
+        return " ".join(args[index:]) or None
+    return None
+
+
+def find_exec_commands(args: list[str]) -> list[str]:
+    """The command lines find's -exec / -execdir / -ok / -okdir actions run, re-quoted as shell text (fork,
+    2026-12-20): `find . -exec sh -c 'reboot' \\;` runs `sh -c reboot` once per file. An action ends at its
+    `;` or at a `+` after `{}`; an unterminated one runs nothing (find refuses it) but is read anyway."""
+    commands, index = [], 0
+    while index < len(args):
+        if args[index] not in _FIND_EXEC_ACTIONS:
+            index += 1
+            continue
+        argv, index = [], index + 1
+        while index < len(args) and args[index] != ";" and not (args[index] == "+" and argv and argv[-1] == "{}"):
+            argv.append(args[index])
+            index += 1
+        if argv:
+            commands.append(shlex.join(argv))
+        index += 1
+    return commands
 
 
 def carried_command_variants(command: str, capped: list[str] | None = None):
