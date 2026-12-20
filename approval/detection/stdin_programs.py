@@ -11,6 +11,8 @@ does not reach:
 * ``xargs [-0] bash -c`` with no command string: each input item becomes the ``-c`` string, so the pipe's
   text is the program, as for ``| bash``; with ``-I``/``-i``, a command string holding the replace string is
   the same. An interpreter's ``-c``/``-e`` with no code, likewise;
+* an interpreter whose ``-c``/``-e`` code reads its own stdin and evaluates it
+  (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``.
 
 Each splice reads as the plain form, so the floor gives the verdict that form already gets. Heuristic
 hardening of the in-process approval floor, not a security boundary.
@@ -31,14 +33,38 @@ _FD_PROCSUB_RE = re.compile(r"(?<![\w&>])([1-9])<\s*<\(")
 _SOURCE_WORDS = frozenset({"source", "."})
 _FIND_WORDS = frozenset({"find"})
 
+# Per interpreter family: code that evaluates a string, and code that reads the program's stdin. Both
+# must appear in the -c/-e code. `json.load(sys.stdin)` evaluates nothing; `exec(sys.stdin.read())` does.
+_EVALUATES = {
+    "python": r"\b(?:exec|eval|execfile|compile)\s*\(",
+    "perl": r"\b(?:eval|exec|system)\b",
+    "ruby": r"\b(?:eval|instance_eval|class_eval|module_eval|instance_exec)\b",
+    "node": r"\beval\s*\(|\bFunction\s*\(|\brunIn(?:This|New)?Context\b|\bvm\.Script\b",
+    "bun": r"\beval\s*\(|\bFunction\s*\(",
+    "deno": r"\beval\s*\(|\bFunction\s*\(",
+    "php": r"\b(?:eval|assert|create_function)\s*\(",
+    "julia": r"\b(?:include_string|eval)\s*\(|\bMeta\.parse\b",
+}
+_READS_STDIN = {
+    "python": r"\bstdin\b|\binput\s*\(|/dev/stdin|/dev/fd/0|\bopen\s*\(\s*0\s*[,)]|\bfileinput\b",
+    "perl": r"<\s*(?:STDIN|ARGV)?\s*>|\bSTDIN\b|/dev/stdin",
+    "ruby": r"\bSTDIN\b|\$stdin\b|\bARGF\b|\bgets\b|\$<|/dev/stdin",
+    "node": r"\breadFileSync\s*\(\s*(?:0\b|['\"`]/dev/stdin)|\bprocess\.stdin\b",
+    "bun": r"\breadFileSync\s*\(\s*(?:0\b|['\"`]/dev/stdin)|\bBun\.stdin\b|\bprocess\.stdin\b",
+    "deno": r"\bDeno\.stdin\b|\breadFileSync\s*\(\s*(?:0\b|['\"`]/dev/stdin)",
+    "php": r"php://stdin|\bSTDIN\b|/dev/stdin",
+    "julia": r"\bstdin\b|\bSTDIN\b|/dev/stdin",
+}
+
 
 def is_spliced_program(name: str) -> bool:
     """Whether a command word named *name* may need a splice from :func:`program_splice`."""
-    from approval.detection.patterns import _SHELL_NAMES
+    from approval.detection.patterns import _SHELL_NAMES, _interpreter_family
     from approval.detection.wrappers import _LAUNCHER_STR_OPERAND, _STRING_LAUNCHERS
 
     return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS or name == "env"
-            or name == "xargs" or name in _STRING_LAUNCHERS or name in _SHELL_NAMES)
+            or name == "xargs" or name in _STRING_LAUNCHERS or name in _SHELL_NAMES
+            or _interpreter_family(name) is not None)
 
 
 def carrier_splice(text: str, start: int, name: str):
@@ -58,7 +84,7 @@ def carrier_splice(text: str, start: int, name: str):
 def program_splice(text: str, start: int, name: str, words: list[tuple[int, int, str]]):
     """``(start, end, replacement, alone)`` for the command word *name* at *start* (see the module
     docstring), or None. *words* are the command's ``(start, end, dequoted)`` words, the first one *name*."""
-    from approval.detection.patterns import _SHELL_NAMES
+    from approval.detection.patterns import _SHELL_NAMES, _interpreter_family
     from approval.detection.wrappers import (
         _LAUNCHER_STR_OPERAND, _STRING_LAUNCHERS, _wrapper_prefix_end, find_exec_commands, launcher_command)
 
@@ -82,6 +108,9 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
         return _env_split_splice(text, start, words)
     if name == "xargs":
         return _xargs_stdin_program(start, words, values)
+    family = _interpreter_family(name)
+    if family is not None and _evaluates_stdin(family, values):
+        return start, words[-1][1], " \n" + name, None
     return None
 
 
@@ -149,3 +178,13 @@ def _xargs_replace_string(options: list[str]) -> str | None:
         if option.startswith(("-i", "--replace=")):
             return option.partition("=")[2] if option.startswith("--") else option[2:]
     return None
+
+
+def _evaluates_stdin(family: str, values: list[str]) -> bool:
+    """Whether the interpreter's -c/-e code evaluates text it reads from its own stdin."""
+    from approval.detection.patterns import _interpreter_exec_flag
+
+    if family not in _EVALUATES or not _interpreter_exec_flag(family, values):
+        return False
+    code = " ".join(values)
+    return bool(re.search(_EVALUATES[family], code)) and bool(re.search(_READS_STDIN[family], code))
