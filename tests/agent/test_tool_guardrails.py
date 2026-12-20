@@ -585,6 +585,82 @@ def test_fact_store_identical_streak_ignores_retrieval_count_in_any_result_shape
         assert steer.code == "identical_call_streak_steer" and controller.halt_decision is None
 
 
+# ── fork: on platform cron a replayed fact_store loop halts the turn, as on pds ──
+# Live tool_loop_guardrails: hard_stop_after.idempotent_no_progress 5, non-interactive hard stops on.
+_LIVE_GUARDRAILS = {"warnings_enabled": True, "hard_stop_enabled": False,
+                    "hard_stop_after": {"exact_failure": 5, "same_tool_failure": 8, "idempotent_no_progress": 5}}
+_SEARCHES = (({"action": "search", "query": "heating campaign TEC validation", "limit": 3}, ("PAPER — a", "PROJECT — b")),
+             ({"action": "search", "query": "mascon ensemble uncertainty", "limit": 3}, ("LESSON — c", "PAPER — d")),
+             ({"action": "search", "query": "GRACE leakage correction", "limit": 3}, ("PAPER — e", "LESSON — f")))
+
+
+def _replay(platform, searches, laps):
+    """Replay the searches lap after lap (retrieval_count rising each time); return the 1-based
+    call that first carried a steer or halt, that decision, and the controller."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping(_LIVE_GUARDRAILS, platform=platform))
+    calls = 0
+    for lap in range(laps):
+        for args, contents in searches:
+            calls += 1
+            out = json.dumps({"results": _fact_rows(contents, (2 + lap, 15 + lap)), "count": 2})
+            decision = controller.observe_call("fact_store", args, out, failed=False).steer
+            if decision is not None:
+                return calls, decision, controller
+    return None, None, controller
+
+
+@pytest.mark.parametrize(("period", "halt_at"), [(2, 10), (3, 15)])
+def test_cron_halts_a_replayed_fact_store_cycle(period, halt_at):
+    calls, decision, controller = _replay("cron", _SEARCHES[:period], 40)
+    assert calls == halt_at
+    assert decision.action == "halt" and decision.code == "identical_cycle_halt"
+    assert controller.halt_decision is decision
+
+
+def test_cron_halts_a_replayed_fact_store_streak():
+    calls, decision, controller = _replay("cron", _SEARCHES[:1], 40)
+    assert calls == 5
+    assert decision.action == "halt" and decision.code == "identical_call_streak_halt"
+    assert controller.halt_decision is decision
+
+
+@pytest.mark.parametrize("platform", ["telegram", "cli", "api_server", None])
+def test_other_platforms_keep_upstreams_steer(platform):
+    for period, steer_at in ((1, 5), (2, 10), (3, 15)):
+        calls, decision, controller = _replay(platform, _SEARCHES[:period], 40)
+        assert calls == steer_at and decision.action == "steer", (platform, period)
+        assert controller.halt_decision is None
+
+
+def test_cron_without_hard_stops_steers():
+    config = dict(_LIVE_GUARDRAILS, non_interactive_hard_stop_enabled=False)
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping(config, platform="cron"))
+    args, contents = _SEARCHES[0]
+    for lap in range(5):
+        decision = controller.observe_call(
+            "fact_store", args, json.dumps({"results": _fact_rows(contents, (lap, lap)), "count": 2}), failed=False).steer
+    assert decision is not None and decision.action == "steer" and controller.halt_decision is None
+
+
+def test_the_cron_halt_ends_the_turn_through_the_agent():
+    from types import SimpleNamespace
+
+    from run_agent import AIAgent
+
+    agent = SimpleNamespace(
+        _tool_guardrails=ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping(_LIVE_GUARDRAILS, platform="cron")),
+        _stall_guards=True, _tool_guardrail_halt_decision=None)
+    agent._stall_guards_enabled = lambda: AIAgent._stall_guards_enabled(agent)
+    agent._set_tool_guardrail_halt = lambda decision: AIAgent._set_tool_guardrail_halt(agent, decision)
+    for lap in range(5):
+        for args, contents in _SEARCHES[:2]:
+            out = json.dumps({"results": _fact_rows(contents, (2 + lap, 15 + lap)), "count": 2})
+            result = AIAgent._append_guardrail_observation(agent, "fact_store", args, out, failed=False)
+    assert agent._tool_guardrail_halt_decision is not None
+    assert agent._tool_guardrail_halt_decision.code == "identical_cycle_halt"
+    assert "Tool loop hard stop" in result
+
+
 def test_fact_store_streak_still_resets_when_the_facts_change():
     controller = ToolCallGuardrailController(
         ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=3)

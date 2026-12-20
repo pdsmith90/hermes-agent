@@ -141,6 +141,10 @@ class ToolCallGuardrailConfig:
     no_progress_block_after: int = 5
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
+    # Fork: on platform cron with hard stops on, the identical-call streak and the batch-cycle
+    # detector halt the turn (as before #96247) instead of steering it. Nobody reads a cron turn,
+    # so a model that ignores the steer replays to max_turns. Set by from_mapping, never by config.
+    identical_halt_enabled: bool = False
 
     @classmethod
     def from_mapping(
@@ -160,14 +164,17 @@ class ToolCallGuardrailConfig:
             return _int_at_least(nested, getattr(d, name), 1)
 
         thresholds = {name: threshold(name, *src) for name, src in _THRESHOLD_SOURCES.items()}
-        return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), **flags, **thresholds)
+        identical_halt = flags["hard_stop_enabled"] and isinstance(platform, str) and platform.strip().lower() == "cron"
+        return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), identical_halt_enabled=identical_halt,
+                   **flags, **thresholds)
 
 
 @dataclass(frozen=True)
 class IdenticalCallObservation:
     """``notice`` is appended after the result, ``stub`` replaces a byte-identical duplicate result;
     ``kind`` names the detector behind the notice (``identical_call_streak`` / ``identical_cycle``);
-    ``steer`` is set once the streak or cycle reaches the steer threshold."""
+    ``steer`` is set once the streak or cycle reaches the steer threshold (on platform cron the
+    first one is a halt instead: ``identical_halt_enabled``)."""
 
     notice: str | None = None
     stub: str | None = None
@@ -293,6 +300,15 @@ _DECISION_MESSAGES: dict[str, str] = {
     "identical_call_streak_steer": (
         "This is the {ordinal} consecutive identical call to {tool_name}: you have now made it {count} "
         "times in a row with identical arguments and it returned the same result each time. " + _STEER_CHANGE_COURSE
+    ),
+    "identical_call_streak_halt": (
+        "Stopped {tool_name}: the same call with identical arguments returned the same result "
+        "{count} times in a row. Stop repeating it unchanged; use the result already provided or change strategy."
+    ),
+    "identical_cycle_halt": (
+        "Stopped {tool_name}: the same repeating cycle of tool calls (period {period}) with identical "
+        "arguments and identical results has run {count} times. Repeating the batch unchanged is not "
+        "progress; use the results already provided or change strategy."
     ),
     "identical_cycle_steer": (
         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
@@ -424,6 +440,14 @@ class ToolCallGuardrailController:
 
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
+
+    def _identical_steer(self, kind: str, tool_name: str, count: int, signature: ToolCallSignature,
+                         **fmt: Any) -> ToolGuardrailDecision:
+        """The streak or cycle steer; with ``identical_halt_enabled`` (platform cron) the turn's first one
+        is a halt (``<kind>_halt``), which the agent loop ends the turn on."""
+        if self.config.identical_halt_enabled and self._halt_decision is None:
+            return self._decide("halt", f"{kind}_halt", tool_name, count, signature, **fmt)
+        return self._steer(f"{kind}_steer", tool_name, count, signature, **fmt)
 
     def after_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
@@ -561,7 +585,7 @@ class ToolCallGuardrailController:
             # threshold. It stays observational (never refuses the call: an unchanged poll may be
             # legitimate waiting); every further repeat carries the steer with its rising count.
             if count >= self.config.no_progress_block_after:
-                steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
+                steer = self._identical_steer("identical_call_streak", tool_name, count, signature, ordinal=_ordinal(count))
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
         # consecutive streak on every alternation, so check the call history for a period-p lap.
@@ -575,7 +599,7 @@ class ToolCallGuardrailController:
                 period, laps = cycle
                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
                 if laps >= self.config.no_progress_block_after:
-                    steer = self._steer("identical_cycle_steer", tool_name, laps, signature, period=period)
+                    steer = self._identical_steer("identical_cycle", tool_name, laps, signature, period=period)
 
         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
         # duplicated effect, not progress. The refusing steer itself lives in before_call.

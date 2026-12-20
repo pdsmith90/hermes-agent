@@ -1358,7 +1358,7 @@ class AIAgent(
         self._set_tool_guardrail_halt(decision)
         if stall_steer is not None:
             # Identical-call streak / batch-cycle steer: its note IS stall_notice, riding the result
-            # of the call that reached it; the turn goes on.
+            # of the call that reached it; the turn goes on, except on platform cron, where it is a halt (fork).
             self._set_tool_guardrail_halt(stall_steer)
         if stall_notice:
             function_result = append_tool_result_note(function_result, stall_notice)
