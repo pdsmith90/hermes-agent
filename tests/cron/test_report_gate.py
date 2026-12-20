@@ -604,7 +604,7 @@ class TestRunJobReportGate:
         assert "Report gate" not in output
 
     def test_silent_run_is_left_alone(self, tmp_path):
-        (success, output, final_response, _), agent = _run(
+        (success, output, _final_response, _), agent = _run(
             tmp_path, self.JOB, [{"final_response": "[SILENT]"}])
         assert success is True
         assert agent.run_conversation.call_count == 1
@@ -627,7 +627,7 @@ class TestRunJobReportGate:
         assert agent.run_conversation.call_count == 3
 
     def test_failed_follow_up_keeps_the_first_response(self, tmp_path):
-        (success, output, final_response, _), agent = _run(
+        (success, output, final_response, _), _agent = _run(
             tmp_path, self.JOB, [NARRATION, RuntimeError("provider down")])
         assert success is True
         assert final_response == NARRATION["final_response"]
@@ -718,7 +718,6 @@ class TestDeliveryStripsPreamble:
 
         def fake_deliver(job, content, adapters=None, loop=None, **kwargs):
             deliveries.append(content)
-            return None
 
         # A canonical fire sends through the durable delivery queue; capture both paths.
         def fake_enqueue(execution_id, job, content, for_failure=False):
@@ -727,7 +726,7 @@ class TestDeliveryStripsPreamble:
 
         with cron_jobs.use_cron_store(tmp_path):
             cron_jobs.save_jobs([job])
-            fresh = [j for j in cron_jobs.load_jobs() if j["id"] == job["id"]][0]
+            fresh = next(j for j in cron_jobs.load_jobs() if j["id"] == job["id"])
             with patch("cron.scheduler._hermes_home", tmp_path), \
                  patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
                  patch("hermes_cli.env_loader.load_hermes_dotenv"), \
