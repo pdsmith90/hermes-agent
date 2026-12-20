@@ -99,8 +99,10 @@ def prompt_section_lines(document: str) -> tuple[int, int] | None:
     return document.count("\n", 0, prompt.start()) + 1, document.count("\n", 0, response.start()) + 1
 
 
-def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int, task_id: str = "default") -> str | None:
-    """Refusal for a cron ``read_file`` whose lines include a run document's prompt section."""
+def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int, task_id: str = "default",
+                               tail: int | None = None) -> str | None:
+    """Refusal for a cron ``read_file`` whose lines include a run document's prompt section. For a tail
+    read (``tail``: the last N lines) the window judged is the one the read returns, not ``[offset, N]``."""
     if not _in_cron_session() or not _on_this_host(task_id):
         return None
     from hermes_constants import get_hermes_home
@@ -110,12 +112,16 @@ def report_prompt_read_refusal(resolved_path: str, offset: int, limit: int, task
             return None
         # newline="" keeps a bare carriage return from counting as a line: read_file counts "\n" only.
         with open(path, encoding="utf-8", errors="replace", newline="") as handle:
-            span = prompt_section_lines(handle.read())
+            document = handle.read()
+            span = prompt_section_lines(document)
     except (OSError, RuntimeError, ValueError):
         return None
     if span is None:
         return None
     first, response = span
+    if tail is not None:
+        # read_file's count: a final line without its newline still counts.
+        offset = max(1, document.count("\n") + (not document.endswith("\n")) - tail + 1)
     if offset >= response or offset + limit - 1 < first:
         return None
     return _refusal(

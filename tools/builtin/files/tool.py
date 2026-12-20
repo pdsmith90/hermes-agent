@@ -723,7 +723,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         refused_or_listed = _denied_or_directory_listing(_resolved, task_id)
         if refused_or_listed is not None:
             return refused_or_listed
-        cron_refusal = report_prompt_read_refusal(str(_resolved), offset, limit, task_id)
+        cron_refusal = report_prompt_read_refusal(str(_resolved), offset, limit, task_id, tail=tail)
         if cron_refusal:
             return cron_refusal
 

@@ -212,6 +212,39 @@ def test_any_window_that_touches_the_prompt_section_is_refused(report, window):
     assert is_guardrail_refusal(ft.read_file_tool(str(report), **window(first, response)))
 
 
+def _total_lines(path):
+    """The line count read_file reports: a final line without its newline still counts."""
+    with open(path, newline="") as handle:
+        text = handle.read()
+    return text.count("\n") + (not text.endswith("\n"))
+
+
+def test_a_tail_read_is_judged_on_the_lines_it_returns(report):
+    """A negative offset reads the last N lines: the refusal judges that window, not [1, N]."""
+    first, response = _span(report)
+    total = _total_lines(report)
+    reaches_prompt = total - response + 2  # the smallest N whose last N lines hold a prompt line
+    assert reaches_prompt < first  # the fixture has tails that [1, N] would wrongly pass
+    for lines in range(reaches_prompt, total + 3):
+        out = ft.read_file_tool(str(report), offset=-lines)
+        assert is_guardrail_refusal(out), lines
+        assert "scheduled job" not in out and "quoted, not the boundary" not in out
+
+
+def test_a_tail_of_the_response_alone_stays_readable(report):
+    _, response = _span(report)
+    total = _total_lines(report)
+    result = json.loads(ft.read_file_tool(str(report), offset=-(total - response + 1)))
+    assert not is_guardrail_refusal(json.dumps(result)) and "Backlog 2 -> 1" in result["content"]
+
+
+def test_a_tail_read_of_another_file_is_not_refused(home):
+    notes = home / "project" / "notes.txt"
+    notes.write_text("".join(f"line {n}\n" for n in range(1, 21)))
+    result = json.loads(ft.read_file_tool(str(notes), offset=-3))
+    assert "line 20" in result["content"] and "line 17" not in result["content"]
+
+
 def test_a_carriage_return_in_the_header_does_not_shift_the_lines(report):
     report.write_text(run_document(ledger="## Fact-store ledger\nnote: a\rb\n"), newline="")
     first, response = _span(report)
