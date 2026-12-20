@@ -763,6 +763,8 @@
     "agent/turn_api_call.py isinstance Mock": 1,
     "agent/turn_api_call.py unittest.mock import": 1,
     "gateway/run_shutdown.py PYTEST_CURRENT_TEST": 1,
+    "gateway/status.py PYTEST_CURRENT_TEST": 1,
+    "gateway/status.py pytest in sys.modules": 1,
     "hermes_cli/_early_recovery.py PYTEST_CURRENT_TEST": 1,
     "hermes_cli/auth.py PYTEST_CURRENT_TEST": 2,
     "hermes_cli/auth_nous.py PYTEST_CURRENT_TEST": 1,
