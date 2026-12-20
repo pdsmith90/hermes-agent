@@ -2830,7 +2830,7 @@ def _memory_md_snapshot() -> Optional[dict]:
         if not path.exists():
             return None
         raw = path.read_bytes()
-        return {"size": len(raw), "sha1": hashlib.sha1(raw).hexdigest()[:12]}
+        return {"size": len(raw), "sha1": hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:12]}
     except Exception:
         logger.debug("MEMORY.md snapshot unavailable", exc_info=True)
         return None
