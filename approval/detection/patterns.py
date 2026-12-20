@@ -256,28 +256,24 @@ _HARDLINE_PATTERNS_NO_WHATIF = [
     (re.compile(_WHATIF_STRICT[d], _RE_FLAGS), d, q) if d in _WHATIF_STRICT else (r, d, q)
     for r, d, q in HARDLINE_PATTERNS_COMPILED
 ]
-# Commands that hand a quoted argument to another shell to EXECUTE: quoted text is code, not
-# prose, so quote-masked hardline rules scan the raw string.
-_SHELL_CARRIER_NAMES = frozenset({"eval", "sh", "bash", "zsh", "ksh", "dash", "source", "."})
-# The shell members of _SHELL_CARRIER_NAMES, as one tuple plus alternation shared by every
-# pipe/decode/process-substitution/heredoc pattern and the structural -c payload scan, so
-# the shell-name list cannot drift between them again (the drift let `curl url | zsh` and
-# `dash -c` through while bash/sh were flagged).
-_SHELL_NAMES = ("bash", "sh", "zsh", "ksh", "dash")
+# The shells, as one tuple plus alternation shared by every pipe/decode/process-substitution/heredoc pattern and the
+# structural -c payload scan, so the list cannot drift between them again (the drift let `curl url | zsh` and `dash -c`
+# through while bash/sh were flagged). Fork (2026-12-20): every shell that runs a -c string or its stdin.
+_SHELL_NAMES = ("bash", "sh", "zsh", "ksh", "dash", "ash", "mksh", "lksh", "pdksh", "oksh", "loksh", "posh", "yash",
+                "rbash", "hush", "osh", "ysh", "fish", "csh", "tcsh", "nu", "xonsh", "elvish")
 _SHELL_NAMES_RE = "|".join(_SHELL_NAMES)
+# Commands that hand a quoted argument to another shell to EXECUTE: quoted text is code, not prose.
+_SHELL_CARRIER_NAMES = frozenset({"eval", "source", ".", *_SHELL_NAMES})
 # Pipe-to-shell sink: the shell may sit behind launcher words (`sudo -u root -E`, `env -i A=1`,
 # `/usr/bin/env`, `timeout 60`, `busybox`), be path-qualified (/bin/sh, ./zsh,
 # C:\\msys64\\...\\bash.exe), quoted, .exe-suffixed, or followed by a redirect instead of
 # whitespace. The lookahead terminator keeps `shred`, `shellcheck` and `bash-helper` out.
-# fish/csh/tcsh read a script on stdin too, so they count here (they take no part in the -c
-# payload scan). Launcher tokens fall in disjoint classes (a flag that takes a value -- sudo/env
+# Launcher tokens fall in disjoint classes (a flag that takes a value -- sudo/env
 # `-u USER`, `-g`, `-C` ... -- a bare flag, VAR=value, a duration) inside atomic/possessive
 # groups, so each token has one parse and the scan stays linear; `sudo -u bash cat` reads `bash`
 # as the user, not the shell.
-# Fork: mksh too, as the fork's own pipe rule had it before this sink replaced that rule.
-_PIPE_SHELL_NAMES_RE = "|".join((*_SHELL_NAMES, "fish", "csh", "tcsh", "ash", "mksh"))
 _PIPE_SHELL_TOKEN_RE = (
-    rf"['\"]?{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?:\.exe)?(?=['\"\s;&|<>)`]|$)"
+    rf"['\"]?{_PIPE_PATH_PREFIX_RE}(?:{_SHELL_NAMES_RE})(?:\.exe)?(?=['\"\s;&|<>)`]|$)"
 )
 # A stdin-reading interpreter with no script argument (or `-`) runs the piped text as code;
 # `python3 -m json.tool` / `node script.js` name their own program and stay out. Output redirects
@@ -524,9 +520,9 @@ def _detect_hardline_command(command: str) -> tuple:
 # such as "(curl|wget|sh)" is not a pipe; a pipe needs space before it after an interpreter for the
 # same reason ("(curl|python3|llama)", the 60-day cron replay's one false hit).
 _REMOTE_PIPE_WRAPPERS_RE = (r"(?:sudo|doas|env|nohup|nice|ionice|stdbuf|command|exec|time|timeout|setsid|"
-                             r"chronic|unbuffer|busybox)")
+                             r"chronic|unbuffer|busybox|toybox)")
 _PIPE_INTO = rf"\|&?\s*(?P<sub>\(\s*|\{{\s+)?(?:{_REMOTE_PIPE_WRAPPERS_RE}\b(?:\s+[^\s|;&()]+){{0,6}}?\s+)?(?:[/\w.-]*/)?"
-_PIPE_SHELLS_RE = rf"(?:{_SHELL_NAMES_RE}|fish|ash|mksh|csh|tcsh)"
+_PIPE_SHELLS_RE = rf"(?:{_SHELL_NAMES_RE})"
 # Interpreters that execute a program read from stdin when given no script: no argument but options,
 # or `-` / `/dev/stdin` as the script (anything after it is the program's argv).
 _PIPE_INTERPRETERS_RE = (r"(?:python[23]?(?:\.\d+)?|pypy3?|node|nodejs|deno|bun|perl|ruby|php|julia|"

@@ -18,6 +18,7 @@ _PIPE_LAUNCHER_VALUE_FLAGS = {
     "timeout": ("sk", ("signal", "kill-after")),
     "stdbuf": ("ioe", ("input", "output", "error")),
     "busybox": ("", ()),
+    "toybox": ("", ()),
     "setsid": ("", ()),
     "ionice": ("cnpPu", ("class", "classdata", "pid", "pgid", "uid")),
     # Fork: moreutils' chronic and expect's unbuffer run their trailing words too (`unbuffer -p` passes its
