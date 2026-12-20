@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import carrier_splice, is_spliced_program
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -762,16 +762,16 @@ DANGEROUS_PATTERNS = [
     # Not compiled: DANGEROUS_PATTERNS_COMPILED swaps in _PipeRemoteToInterpreterMatcher (linear).
     (rf'\b(curl|wget)\b.*{_PIPE_INTO}{_PIPE_INTERPRETERS_RE}{_PIPE_INTERP_OPTS}{_PIPE_STDIN_PROGRAM}',
      _PIPE_REMOTE_TO_INTERPRETER_DESCRIPTION),
-    (rf'(?<![\w.-])(?:{_SHELL_NAMES_RE})\s+<\s*<?\s*\(\s*(curl|wget)\b', "execute remote script via process substitution"),
+    (rf'(?<![\w.-])(?:{_SHELL_NAMES_RE})(?:(?:\s+(?:[-+]o\s+\w+|-[^\s<>|;&()]*|{STDIN_SCRIPT_PATH}))*\s+0?<\s*<|(?:\s+(?:[-+]o\s+\w+|-(?!-)[^\s<>|;&()sc]*|--[\w-]*))*\s+<)\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),  # fork: stdin, or the script (not after -s/-c)
     # Fork: an interpreter handed the remote text as its script file (`python3 <(curl …)`,
     # `node - < <(wget …)`) — the shell rule above only knew shells (2026-10-23 review).
-    (rf'\b{_PIPE_INTERPRETERS_RE}{_PIPE_INTERP_OPTS}\s+<?\s*<\s*\(\s*(curl|wget)\b',
+    (rf'\b{_PIPE_INTERPRETERS_RE}{_PIPE_INTERP_OPTS}(?:\s+{STDIN_SCRIPT_PATH})?\s+0?<?\s*<\s*{PROCSUB_FETCH}',
      "execute remote script via process substitution"),
-    (_CMDPOS + r'(?:source|\.)\s+<\s*\(\s*(curl|wget)\b', "execute remote script via process substitution"),
+    (_CMDPOS + rf'(?:source|\.)\s+<\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),
     # Fork: the same wherever it stands, as the fork's rule had it before the merge took the command-position
     # form above: an assignment prefix (`X=1 source <(curl …)`), `builtin` / `command`, and a command quoted
     # into another program (`ssh host "source <(curl …)"`) are not command positions for _CMDPOS.
-    (r'(?:\bsource|(?:^|[\s;&|(])\.)\s+<\s*\(\s*(?:curl|wget)\b', "execute remote script via process substitution"),
+    (rf'(?:\bsource|(?:^|[\s;&|(])\.)\s+<\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),
     # eval/source/. $(curl ...) — equivalent to piping remote content to a shell.
     # Fork (2026-11-11): space may follow the quote too (`eval " $(curl …)"`).
     (r'(?:\beval\b|\bsource\b|\.)\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b', "execute remote content via command substitution"),
@@ -798,13 +798,13 @@ DANGEROUS_PATTERNS = [
     # is not an option, which ends the option run before the here-string.
     (rf'{_CMD_START}(?:{_PIPE_SHELLS_RE})'
      rf'(?:\s+[-+]o\s+\w+|\s+-[^\s<>|;&()]*|{_OUT_REDIRECT})*'
-     rf'(?:\s+/dev/stdin)?(?:{_OUT_REDIRECT})*'
-     r'\s*<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
+     rf'(?:\s+{STDIN_SCRIPT_PATH})?(?:{_OUT_REDIRECT})*'
+     r'\s*0?<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
      "execute remote content via command substitution"),
     (rf'{_CMD_START}{_PIPE_INTERPRETERS_RE}(?:\s+run\b)?'
      rf'(?:\s+(?:-[wx]\s*[^\s-]\S*|-(?![cem]\b)[\w-]*(?:=[^\s<>|;&()"\'`$]*)?)|{_OUT_REDIRECT})*'
-     rf'(?:\s+(?:-|/dev/stdin)(?:\s+[^\s<>|;&()]+)*)?(?:{_OUT_REDIRECT})*'
-     r'\s*<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
+     rf'(?:\s+(?:-|{STDIN_SCRIPT_PATH})(?:\s+[^\s<>|;&()]+)*)?(?:{_OUT_REDIRECT})*'
+     r'\s*0?<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
      "execute remote content via command substitution"),
     # Not compiled: DANGEROUS_PATTERNS_COMPILED swaps in DownloadThenRunMatcher (linear two-step
     # match, approval/detection/fetch_exec.py); the string only feeds the legacy approval-key alias.

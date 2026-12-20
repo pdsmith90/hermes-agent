@@ -19,6 +19,8 @@ import os
 import re
 import shlex
 
+from approval.detection.literal_stdin import literal_stdin_programs
+
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
     "sudo", "doas", "env", "exec", "nohup", "setsid", "time",
@@ -366,6 +368,7 @@ def _carried_payloads(command: str):
                        else _su_command_payload(tokens[1:]) if name in ("su", "runuser") else None)
             if payload or (payload := launcher_command(name, tokens[1:])):
                 yield payload
+    yield from literal_stdin_programs(command)  # fork (2026-12-20): `echo reboot | sh`, `sh <<< reboot`
 
 
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
