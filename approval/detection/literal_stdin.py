@@ -95,8 +95,8 @@ def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
     ``--rcfile`` / ``--init-file`` is returned instead, so it reads as stdin: under ``-i`` bash runs it before
     the script (``-o`` / ``-O`` values stay skipped: bash rejects ``-o /dev/stdin``).
     :func:`_decisive_prefix` relies on this walk deciding each index from the words before it."""
-    from approval.detection.patterns import _BASH_SHORT_OPTION_LETTERS, _deobfuscate_shell_word_for_detection
-    from approval.detection.stdin_programs import _STDIN_PATHS
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection
+    from approval.detection.stdin_programs import _BASH_SHORT_OPTION_LETTERS, _STDIN_PATHS
 
     name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() if argv else ""
     valued = _SHELL_VALUED_OPTIONS.get(name, frozenset())

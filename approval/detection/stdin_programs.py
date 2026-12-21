@@ -15,7 +15,7 @@ does not reach:
   (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``. Lua, Tcl
   (tclsh, wish, expect) and R join the families ``patterns._interpreter_family`` knows (``EXTRA_INTERPRETER_*``);
 * ``fish --command CMD`` / ``--command=CMD`` / ``nu --commands CMD``: the shell's long spelling of ``-c`` (see
-  :func:`long_command_option`, which ``patterns._bash_exec_payload`` asks first);
+  :func:`long_command_option`, which :func:`_bash_exec_payload` asks first);
 * ``xargs -a <(curl …) bash -c`` (``--arg-file``): the process substitution is xargs's input file, so the
   command reads as ``curl … | xargs bash -c``.
 
@@ -88,6 +88,11 @@ _READS_STDIN = {
     "expect": r"\bstdin\b|/dev/stdin",
 }
 
+# Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
+# here from patterns.py with _bash_exec_payload (2026-12-21).
+_BASH_OPTIONS_WITH_ARG = {"-O", "+O", "-o", "+o", "--init-file", "--rcfile"}
+_BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
+
 
 def long_command_option(args: list[str], index: int):
     """``(words, [command])`` when ``args[index]`` is a shell's long command option with a value (``fish
@@ -100,6 +105,43 @@ def long_command_option(args: list[str], index: int):
     if equals:
         return 1, [value]
     return (2, [args[index + 1]]) if index + 1 < len(args) and not args[index + 1].startswith(("-", "+")) else None
+
+
+def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
+    """Return whether Bash ``-c`` occurs and the command string it owns.
+
+    ``-c`` is an invocation flag, not an option that immediately consumes the
+    next word. Shells keep parsing invocation options after it: in
+    ``sh -c -x cmd`` and ``bash -c -o nounset cmd``, ``cmd`` is the command
+    string. Parse the complete option prefix, including option operands and
+    ``--``, before selecting the first non-option word as the payload.
+    """
+    index = 0
+    found_c, commands = False, []  # commands: the values of fish --command / nu --commands, read as -c's
+    while index < len(args):
+        token = args[index]
+        if (long_command := long_command_option(args, index)) is not None:  # fork: fish --command, nu --commands
+            commands, index = commands + long_command[1], index + long_command[0]
+            continue
+        if token == "--":
+            index += 1
+            break
+        if not token.startswith(("-", "+")):
+            break
+        if token in _BASH_OPTIONS_WITH_ARG or token.startswith("--"):
+            index += 1 + int(token in _BASH_OPTIONS_WITH_ARG)
+            continue
+        chars = token[1:]
+        # Bash option letters are case-sensitive. Restricting this to its
+        # documented alphabet preserves invalid controls such as `-Wc`.
+        if not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
+            index += 1
+            continue
+        found_c = found_c or "c" in chars  # `+c` is the command-string flag too
+        consumed_option_arg = "O" in chars or "o" in chars
+        index += 1 + int(consumed_option_arg)
+    payload = "\n".join(commands + ([args[index]] if found_c and index < len(args) else []))
+    return found_c or bool(commands), payload or None
 
 
 def is_spliced_program(name: str) -> bool:
@@ -229,8 +271,8 @@ def _xargs_stdin_program(start: int, words, values: list[str]):
     """`xargs … bash -c` with no command string, or with one holding xargs's replace string: the input
     items are the code."""
     from approval.detection.patterns import (
-        _SHELL_NAMES, _argv_carried_program, _bash_exec_payload, _deobfuscate_shell_word_for_detection,
-        _interpreter_exec_flag, _interpreter_family, _shell_segment_tokens)
+        _SHELL_NAMES, _argv_carried_program, _deobfuscate_shell_word_for_detection, _interpreter_exec_flag,
+        _interpreter_family, _shell_segment_tokens)
     from approval.detection.wrappers import _wrapper_prefix_end
 
     program = _argv_carried_program("xargs", values)

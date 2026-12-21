@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, BARE_R_INTERPRETER, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -1272,8 +1272,6 @@ _GREP_OPTIONS_WITH_ARG = {
     "--exclude-dir", "--exclude-from", "--include", "--label", "--max-count", "--regexp", "--file",
 }
 _GREP_SHORT_OPTIONS_WITH_ARG = {"A", "B", "C", "D", "d", "e", "f", "m"}
-_BASH_OPTIONS_WITH_ARG = {"-O", "+O", "-o", "+o", "--init-file", "--rcfile"}
-_BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
 _MAX_DETECTION_COMMAND_CHARS, _MAX_SEPARATOR_FREE_COMMAND_CHARS, _MAX_DETECTION_SEGMENTS = 128_000, 4_096, 25_000
 _MAX_SUBSTITUTION_DEPTH = 32
 # A backslash-newline that an even run of backslashes precedes (so the backslash is not itself escaped).
@@ -1386,43 +1384,6 @@ def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
                 return bundled
         skip_value = comparable in with_arg and not equals
     return None
-
-
-def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
-    """Return whether Bash ``-c`` occurs and the command string it owns.
-
-    ``-c`` is an invocation flag, not an option that immediately consumes the
-    next word. Shells keep parsing invocation options after it: in
-    ``sh -c -x cmd`` and ``bash -c -o nounset cmd``, ``cmd`` is the command
-    string. Parse the complete option prefix, including option operands and
-    ``--``, before selecting the first non-option word as the payload.
-    """
-    index = 0
-    found_c, commands = False, []  # commands: the values of fish --command / nu --commands, read as -c's
-    while index < len(args):
-        token = args[index]
-        if (long_command := long_command_option(args, index)) is not None:  # fork: fish --command, nu --commands
-            commands, index = commands + long_command[1], index + long_command[0]
-            continue
-        if token == "--":
-            index += 1
-            break
-        if not token.startswith(("-", "+")):
-            break
-        if token in _BASH_OPTIONS_WITH_ARG or token.startswith("--"):
-            index += 1 + int(token in _BASH_OPTIONS_WITH_ARG)
-            continue
-        chars = token[1:]
-        # Bash option letters are case-sensitive. Restricting this to its
-        # documented alphabet preserves invalid controls such as `-Wc`.
-        if not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
-            index += 1
-            continue
-        found_c = found_c or "c" in chars  # `+c` is the command-string flag too
-        consumed_option_arg = "O" in chars or "o" in chars
-        index += 1 + int(consumed_option_arg)
-    payload = "\n".join(commands + ([args[index]] if found_c and index < len(args) else []))
-    return found_c or bool(commands), payload or None
 
 
 def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
