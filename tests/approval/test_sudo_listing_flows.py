@@ -40,6 +40,10 @@ _EXECUTED = [
     "doas printf '%s' '$(sudo -ll reboot) \\\n && true' | bash",  # corpus row 125987
     "sudo -l reboot |& sh",
     "sudo -l reboot 2>&1 | sh",
+    # /dev/null keeps nothing, but a real file beside it or a tee into a shell still carries the listing (FB1).
+    "sudo -l reboot >/dev/null >f; sh f",
+    "sudo -l reboot >/dev/null; sudo -l reboot > f; sh f",
+    "sudo -l reboot | tee /dev/null | sh",
     # Through a group, a filter, an output procsub or a wrapper (decision 35).
     "sudo -l reboot > >(sh)",
     "sudo -l reboot | tee >(sh)",
@@ -179,6 +183,13 @@ _DATA = [
     "sudo -l reboot | tee f; wc -l f",
     "sudo -l reboot > out.txt; less out.txt",
     "sudo -l reboot > sh.log; sh -n x.sh",
+    # Output discarded: /dev/null keeps nothing for a later read of it (FB1, hardening round 3 (a)+(b) record).
+    "sudo -l reboot >/dev/null 2>&1 && nohup bash -s </dev/null",
+    "sudo -l reboot > /dev/null; sh /dev/null",
+    "sudo -l reboot &>/dev/null; cat /dev/null | sh",
+    "sudo -l reboot >/dev/null && bash --rcfile /dev/null -i",
+    "sudo -l reboot 2>/dev/null >/dev//null; sh /dev//null",
+    "sudo -l reboot | tee /dev/null; sh /dev/null",
     "{ sudo -l reboot; } > /tmp/l",
     "(sudo -l reboot) 2>&1 | tee log",
     "( sudo -l reboot; sudo -l shutdown ) | grep -c /",

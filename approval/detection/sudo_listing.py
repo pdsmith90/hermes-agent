@@ -398,6 +398,8 @@ def _file_flows(command: str, evals: int):
                 files += [token for token in tokens[1:] if not token.startswith("-")]
             canon = "<(" + "; ".join(_canonical(item) for item in output) + ")"
             for name in filter(None, dict.fromkeys(map(_deobfuscate_shell_word_for_detection, files))):
+                if os.path.normpath(name) == "/dev/null":
+                    continue  # it keeps nothing: `sudo -l reboot >/dev/null; bash -s </dev/null` runs no listing
                 tail = re.sub(rf"(?<![\w./~-]){re.escape(name)}(?![\w./~-])", lambda _: canon, command[end:])
                 if tail != command[end:]:
                     yield command[:end] + tail
