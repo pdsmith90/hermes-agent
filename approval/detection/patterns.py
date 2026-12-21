@@ -1398,11 +1398,12 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
     ``--``, before selecting the first non-option word as the payload.
     """
     index = 0
-    found_c = False
+    found_c, commands = False, []  # commands: the values of fish --command / nu --commands, read as -c's
     while index < len(args):
         token = args[index]
         if (long_command := long_command_option(args, index)) is not None:  # fork: fish --command, nu --commands
-            return long_command
+            commands, index = commands + long_command[1], index + long_command[0]
+            continue
         if token == "--":
             index += 1
             break
@@ -1420,8 +1421,8 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
         found_c = found_c or "c" in chars  # `+c` is the command-string flag too
         consumed_option_arg = "O" in chars or "o" in chars
         index += 1 + int(consumed_option_arg)
-    payload = args[index] if found_c and index < len(args) else None
-    return found_c, payload
+    payload = "\n".join(commands + ([args[index]] if found_c and index < len(args) else []))
+    return found_c or bool(commands), payload or None
 
 
 def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:

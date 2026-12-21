@@ -76,8 +76,13 @@ def test_long_command_option_runs_its_string(command):
 
 
 @pytest.mark.parametrize(("args", "expected"), [
-    (["--command", "x"], (True, "x")), (["--command=x"], (True, "x")), (["--command"], (True, None)),
+    (["--command", "x"], (True, "x")), (["--command=x"], (True, "x")), (["--command"], (False, None)),
     (["--commands", "x"], (True, "x")), (["-N", "--command", "x"], (True, "x")), (["-c", "x"], (True, "x")),
+    # A long command option is a -c, and the walk goes on: every command found is read, joined by newlines.
+    (["--command=x", "-c", "reboot"], (True, "x\nreboot")), (["--command", "x", "-c", "reboot"], (True, "x\nreboot")),
+    (["-c", "--command=x", "reboot"], (True, "x\nreboot")), (["--command=x", "--commands=reboot"], (True, "x\nreboot")),
+    (["--co", "-c", "reboot"], (True, "reboot")), (["--command", "-c", "reboot"], (True, "reboot")),
+    (["--command=x", "script.fish"], (True, "x")),
 ])
 def test_payload_of_the_long_option(args, expected):
     assert _bash_exec_payload(args) == expected
@@ -90,3 +95,42 @@ def test_payload_of_the_long_option(args, expected):
 def test_other_long_options_are_not_commands(command):
     assert not detect_hardline_command(command)[0], command
     assert not detect_remote_exec_command(command)[0], command
+
+
+_CRON = {"HERMES_CRON_SESSION": "1"}
+_GATEWAY = {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"}
+
+
+def _verdict(command, monkeypatch, env):
+    for var in ("HERMES_YOLO_MODE", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION", "HERMES_INTERACTIVE",
+                "HERMES_EXEC_ASK", "HERMES_SESSION_PLATFORM"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(gate, "_human_decision", lambda *a, **k: {"approved": False, "status": "ASK"})
+    result = gate.check_all_command_guards(command, "local")
+    return "allow" if result.get("approved") else "ask" if result.get("status") in ("ASK", "pending_approval") else "block"
+
+
+@pytest.mark.parametrize("command", [
+    # fish runs every -c it is given, so a long command option in front must not hide a later one
+    "fish --command=x -c reboot", "sudo fish --command=x -c reboot", "fish --command x -c reboot",
+    "fish -i --command=true -c 'shutdown -h now'", "fish --command=true -c 'rm -rf /'",
+    "nu --commands=x -c reboot", "nu --commands x -c reboot", "fish --command=x --command=reboot",
+    # a lone `--co…` is an unknown option (it takes no value when an option follows), as it was before round 2
+    "bash --co -c reboot", "sh --c -c 'rm -rf /'", "zsh --command -c reboot", "bash --command=x -c reboot",
+    "bash -x --command -c reboot", "bash --norc --co -c reboot", "sudo bash --co -c reboot", "env A=1 bash --co -c reboot",
+    "echo reboot | bash --co", "echo reboot | sh -s --c", "bash --co < <(echo reboot)", "bash --co <<< reboot",
+])
+def test_long_command_option_does_not_hide_a_later_command(command):
+    assert detect_hardline_command(command)[0], command
+    assert _floor(command), command
+
+
+@pytest.mark.parametrize("command", [
+    "ssh host fish --command=x -c reboot", "ssh host bash --co -c reboot", "ssh host fish -c reboot",
+    "fish --command=: -c 'sudo -S whoami'",
+])
+def test_long_command_option_does_not_hide_a_later_command_behind_ssh(command, monkeypatch):
+    assert _verdict(command, monkeypatch, _CRON) == "block", command
+    assert _verdict(command, monkeypatch, _GATEWAY) in ("ask", "block"), command

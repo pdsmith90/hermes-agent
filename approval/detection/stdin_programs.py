@@ -82,13 +82,16 @@ _READS_STDIN = {
 
 
 def long_command_option(args: list[str], index: int):
-    """``(True, command)`` when ``args[index]`` is a shell's long command option (``fish --command CMD``,
-    ``--command=CMD``, ``nu --commands CMD``, or any prefix getopt_long accepts, at least ``--c``), else None.
-    The command is None when no word follows."""
+    """``(words, [command])`` when ``args[index]`` is a shell's long command option with a value (``fish
+    --command CMD``, ``--command=CMD``, ``nu --commands CMD``, or any prefix getopt_long accepts, at least
+    ``--c``): the words it takes and the command it runs, else None. A last word, or one that is itself an
+    option (``bash --co -c reboot``), is no value: the option then reads as any other ``--`` word."""
     option, equals, value = args[index].partition("=")
     if len(option) < 3 or not "--commands".startswith(option):
         return None
-    return True, (value if equals else args[index + 1] if index + 1 < len(args) else None)
+    if equals:
+        return 1, [value]
+    return (2, [args[index + 1]]) if index + 1 < len(args) and not args[index + 1].startswith(("-", "+")) else None
 
 
 def is_spliced_program(name: str) -> bool:
