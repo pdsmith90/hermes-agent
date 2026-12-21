@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -1401,16 +1401,15 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
     found_c = False
     while index < len(args):
         token = args[index]
+        if (long_command := long_command_option(args, index)) is not None:  # fork: fish --command, nu --commands
+            return long_command
         if token == "--":
             index += 1
             break
         if not token.startswith(("-", "+")):
             break
-        if token in _BASH_OPTIONS_WITH_ARG:
-            index += 2
-            continue
-        if token.startswith("--"):
-            index += 1
+        if token in _BASH_OPTIONS_WITH_ARG or token.startswith("--"):
+            index += 1 + int(token in _BASH_OPTIONS_WITH_ARG)
             continue
         chars = token[1:]
         # Bash option letters are case-sensitive. Restricting this to its

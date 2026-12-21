@@ -13,6 +13,8 @@ does not reach:
   the same. An interpreter's ``-c``/``-e`` with no code, likewise;
 * an interpreter whose ``-c``/``-e`` code reads its own stdin and evaluates it
   (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``;
+* ``fish --command CMD`` / ``--command=CMD`` / ``nu --commands CMD``: the shell's long spelling of ``-c`` (see
+  :func:`long_command_option`, which ``patterns._bash_exec_payload`` asks first);
 * ``xargs -a <(curl …) bash -c`` (``--arg-file``): the process substitution is xargs's input file, so the
   command reads as ``curl … | xargs bash -c``.
 
@@ -57,6 +59,16 @@ _READS_STDIN = {
     "php": r"php://stdin|\bSTDIN\b|/dev/stdin",
     "julia": r"\bstdin\b|\bSTDIN\b|/dev/stdin",
 }
+
+
+def long_command_option(args: list[str], index: int):
+    """``(True, command)`` when ``args[index]`` is a shell's long command option (``fish --command CMD``,
+    ``--command=CMD``, ``nu --commands CMD``, or any prefix getopt_long accepts, at least ``--c``), else None.
+    The command is None when no word follows."""
+    option, equals, value = args[index].partition("=")
+    if len(option) < 3 or not "--commands".startswith(option):
+        return None
+    return True, (value if equals else args[index + 1] if index + 1 < len(args) else None)
 
 
 def is_spliced_program(name: str) -> bool:

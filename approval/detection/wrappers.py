@@ -405,6 +405,7 @@ _WATCH_VALUED = frozenset({"-n", "-q", "--interval", "--equexit"})
 _TMUX_NEW_COMMANDS = frozenset({"new-session", "new", "new-window", "neww", "split-window", "splitw", "run-shell",
                                 "run", "respawn-pane", "respawnp", "respawn-window", "respawnw"})
 _TMUX_VALUED = frozenset("cefFlnpstxyLS")
+_TMUX_GLOBAL_VALUED = frozenset("cfLST")
 
 
 def launcher_command(name: str, args: list[str]) -> str | None:
@@ -436,15 +437,32 @@ def launcher_command(name: str, args: list[str]) -> str | None:
             return rest[2]
         return " ".join(rest[1:]) or None
     if name == "tmux":
+        shell_command = _tmux_shell_command(args)
         index = next((k for k, arg in enumerate(args) if arg in _TMUX_NEW_COMMANDS), None)
         if index is None:
-            return None
+            return shell_command
         index += 1
         while index < len(args) and args[index].startswith("-") and args[index] != "--":
             index += 2 if args[index][-1] in _TMUX_VALUED else 1
         index += index < len(args) and args[index] == "--"
-        return " ".join(args[index:]) or None
+        return "\n".join(filter(None, (shell_command, " ".join(args[index:])))) or None
     return None
+
+
+def _tmux_shell_command(args: list[str]) -> str | None:
+    """The string tmux's own `-c SHELL-COMMAND` runs with the default shell (`tmux -c 'reboot'`, `tmux -vc x`,
+    `-cx`): its options come before the tmux command, and -c, -f, -L, -S and -T each take a value."""
+    command, index = None, 0
+    while index < len(args) and args[index].startswith("-") and len(args[index]) > 1 and args[index] != "--":
+        word, index = args[index], index + 1
+        for position, char in enumerate(word[1:], start=1):
+            if char in _TMUX_GLOBAL_VALUED:
+                value = word[position + 1:]
+                if not value and index < len(args):
+                    value, index = args[index], index + 1
+                command = value if char == "c" else command
+                break
+    return command or None
 
 
 def find_exec_commands(args: list[str]) -> list[str]:
