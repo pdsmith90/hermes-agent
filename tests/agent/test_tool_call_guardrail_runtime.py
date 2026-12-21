@@ -617,19 +617,36 @@ def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():
     assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
 
 
-def test_cron_steers_identical_rate_limited_retries_and_the_turn_continues():
-    """On platform cron a throttled call is not a replay: 10 identical 429s are steered at upstream's threshold
-    (refused from the 6th, rising count) and the turn goes on to the model's answer, never halted."""
+@pytest.mark.parametrize("varying, dispatched, code", [
+    (True, 5, "same_tool_failure_halt"), (False, 5, "identical_call_streak_halt")],
+    ids=["retry_after varies", "identical 429s"])
+def test_cron_ends_the_turn_on_a_call_that_keeps_being_throttled(varying, dispatched, code):
+    """Platform cron, in the real loop: a 429 retried with identical args is steered (refused from the 6th, not
+    the exact-failure block) and stops the turn at the 8th call through same_tool_failure_halt, as on pds;
+    byte-identical 429s stop it after the 5th at the streak halt, as before."""
     agent = _make_agent("mcp_gh_search", platform="cron", max_iterations=20)
-    rate_limited = json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded, retry after 1s"})
-
-    out, dispatched, contents = _run_scripted_calls(agent, "mcp_gh_search", [{"q": "x"}] * 10, rate_limited)
-
-    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
-    assert out.get("turn_exit_reason") != "guardrail_halt" and not out.get("guardrail")
-    assert dispatched == 5
-    assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
-    assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
+    results = [json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded",
+                           "retry_after": i + 1 if varying else 1}) for i in range(10)]
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls",
+                       tool_calls=[_mock_tool_call("mcp_gh_search", json.dumps({"q": "x"}), f"c{i}")])
+        for i in range(10)
+    ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
+    with (
+        patch("tools.calls.handle_function_call", side_effect=results) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        out = agent.run_conversation("go")
+    contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
+    assert dispatch.call_count == dispatched
+    assert out["turn_exit_reason"] == "guardrail_halt" and out["final_response"] != "MODEL-ANSWERED"
+    assert out["guardrail"]["code"] == code
+    if varying:
+        assert out["guardrail"]["count"] == 8 and len(contents) == 8
+        assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
+        assert "attempt 7 of the exact same mcp_gh_search call" in contents[6]
 
 
 @pytest.mark.parametrize("tool, calls, results, code, dispatched", [
