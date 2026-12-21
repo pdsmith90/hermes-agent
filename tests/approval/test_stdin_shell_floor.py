@@ -174,3 +174,71 @@ def test_the_shell_families_valued_options(argv, reads):
 @pytest.mark.parametrize("command", ["sudo -l reboot | sh -o posix", "echo reboot | sh -o posix"])
 def test_gate_refuses_an_options_value_case_without_asking(monkeypatch, platform_env, command):
     test_gate_refuses_without_asking(monkeypatch, platform_env, command)
+
+
+# Fix review 6 M1: under -i bash runs a stdin --rcfile / --init-file before the script (bash 5.3.20), so the
+# stdin path is read as stdin again, as on b7f84972d7. A bare `<(…)` after the script stays its argument.
+_STDIN_RCFILE_READS_STDIN = [
+    "echo reboot | bash --init-file /dev/stdin -i x.sh",
+    "echo reboot | bash --rcfile /dev/stdin -i x.sh",
+    "sudo -l reboot | bash --rcfile /dev/stdin -i x.sh",
+    "bash --rcfile /dev/stdin -i x.sh < <(echo reboot)",
+    "bash --init-file /dev/fd/0 -i x.sh <<< reboot",
+]
+_STDIN_RCFILE_DATA = [
+    "bash --rcfile /dev/stdin -i x.sh <(echo reboot)",
+    "bash --rcfile /dev/stdin -i x.sh <(sudo -l reboot)",
+    "echo reboot | bash --rcfile /dev/null -i x.sh",
+    # bash rejects `-o /dev/stdin` and `-O /dev/stdin` and runs nothing: those values stay skipped.
+    "echo reboot | bash -o /dev/stdin x.sh",
+    "sudo -l reboot | bash -o /dev/stdin x.sh",
+    "echo reboot | bash -O /dev/stdin x.sh",
+]
+
+
+@pytest.mark.parametrize("command", _STDIN_RCFILE_READS_STDIN)
+def test_a_stdin_rcfile_reads_stdin_before_the_script(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot"), command
+
+
+@pytest.mark.parametrize("command", _STDIN_RCFILE_DATA)
+def test_a_procsub_after_the_script_or_an_o_value_stays_data(command):
+    assert not detect_hardline_command(command)[0], command
+
+
+@pytest.mark.parametrize("argv, reads, as_script", [
+    (["bash", "--rcfile", "/dev/stdin", "-i", "x.sh"], True, False),
+    (["bash", "--init-file", "/dev/fd/0", "-i", "x.sh"], True, False),
+    (["sh", "--rcfile", "/proc/self/fd/0", "-i", "x.sh"], True, False),
+    (["bash", "--rcfile", "/dev/stdin", "-i"], True, True),
+    (["bash", "--rcfile", "f", "-i", "x.sh"], False, False),
+    (["bash", "-o", "/dev/stdin", "x.sh"], False, False),
+    # zsh lists no --rcfile: the option is skipped alone and /dev/stdin is the script, as before.
+    (["zsh", "--rcfile", "/dev/stdin", "x.zsh"], True, True),
+])
+def test_a_stdin_rcfile_counts_only_for_stdin(argv, reads, as_script):
+    from approval.detection.literal_stdin import _decisive_prefix, _reads_stdin_program
+
+    for rcfile, want in ((True, reads), (False, as_script)):
+        assert _reads_stdin_program(argv, rcfile) is want
+        cut = _decisive_prefix(argv, rcfile)
+        for extension in ([], ["x"], ["-o", "y"], ["/dev/stdin"], ["-c", "x"]):
+            if cut is not None:
+                assert _reads_stdin_program(argv[:cut], rcfile) is _reads_stdin_program(argv + extension, rcfile)
+
+
+def test_the_listing_scan_reads_a_stdin_rcfile_only_for_stdin():
+    from approval.detection.sudo_listing import executed_sudo_listings
+
+    assert list(executed_sudo_listings("bash --rcfile /dev/stdin -i x.sh < <(sudo -l reboot)")) == ["sudo reboot"]
+    assert list(executed_sudo_listings("bash --rcfile /dev/stdin -i x.sh <(sudo -l reboot)")) == []
+    assert list(executed_sudo_listings("bash --rcfile /dev/stdin -i <(sudo -l reboot)")) == ["sudo reboot"]
+
+
+@pytest.mark.parametrize("platform_env", [
+    {"HERMES_CRON_SESSION": "1"},
+    {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"},
+])
+@pytest.mark.parametrize("command", _STDIN_RCFILE_READS_STDIN)
+def test_gate_refuses_a_stdin_rcfile_case_without_asking(monkeypatch, platform_env, command):
+    test_gate_refuses_without_asking(monkeypatch, platform_env, command)

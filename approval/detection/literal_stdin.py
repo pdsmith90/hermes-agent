@@ -36,6 +36,8 @@ _SHELL_VALUED_OPTIONS = {
     "fish": frozenset({"-o", "-C", "-d", "--init-command", "--debug", "--debug-output", "--profile",
                        "--profile-startup", "--features"}),
 }
+# Valued options whose value is a file bash runs before the script under -i: a stdin path there reads stdin.
+_RCFILE_OPTIONS = frozenset({"--rcfile", "--init-file"})
 
 
 def _decode(text: str) -> str:
@@ -66,8 +68,10 @@ def _printed(argv: list[str]) -> str | None:
     return "".join(out)
 
 
-def _reads_stdin_program(argv: list[str]) -> bool:
-    """Whether *argv* is a shell (or at / batch, or ``source /dev/stdin``) that runs its stdin."""
+def _reads_stdin_program(argv: list[str], rcfile: bool = True) -> bool:
+    """Whether *argv* is a shell (or at / batch, or ``source /dev/stdin``) that runs its stdin. With *rcfile*
+    False, a stdin ``--rcfile`` / ``--init-file`` does not count: the question is then whether a ``<(…)``
+    word after *argv* is the script, and the rcfile reads stdin, not that word."""
     from approval.detection.patterns import _SHELL_NAMES, _bash_exec_payload, _deobfuscate_shell_word_for_detection
     from approval.detection.stdin_programs import _STDIN_PATHS
 
@@ -81,15 +85,18 @@ def _reads_stdin_program(argv: list[str]) -> bool:
     if name not in _SHELL_NAMES:
         return False
     found, _ = _bash_exec_payload(argv[1:])
-    word = _script_word(argv)
+    word = _script_word(argv, rcfile)
     return not found and (word is None or argv[word] in _STDIN_PATHS)
 
 
-def _script_word(argv: list[str]) -> int | None:
+def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
     """Index of the first word after ``argv[0]`` that is not an option, an option's value
-    (_SHELL_VALUED_OPTIONS) or a redirection: the script the shell runs. :func:`_decisive_prefix` relies on
-    this walk deciding each index from the words before it."""
+    (_SHELL_VALUED_OPTIONS) or a redirection: the script the shell runs. With *rcfile*, a stdin path given to
+    ``--rcfile`` / ``--init-file`` is returned instead, so it reads as stdin: under ``-i`` bash runs it before
+    the script (``-o`` / ``-O`` values stay skipped: bash rejects ``-o /dev/stdin``).
+    :func:`_decisive_prefix` relies on this walk deciding each index from the words before it."""
     from approval.detection.patterns import _BASH_SHORT_OPTION_LETTERS, _deobfuscate_shell_word_for_detection
+    from approval.detection.stdin_programs import _STDIN_PATHS
 
     name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() if argv else ""
     valued = _SHELL_VALUED_OPTIONS.get(name, frozenset())
@@ -101,6 +108,8 @@ def _script_word(argv: list[str]) -> int | None:
                 return index
             index += 1
             continue
+        if rcfile and word in valued & _RCFILE_OPTIONS and index + 1 < len(argv) and argv[index + 1] in _STDIN_PATHS:
+            return index + 1
         letters = set(word[1:])
         takes_value = word in valued or (word[1:2] not in ("-", "") and letters <= _BASH_SHORT_OPTION_LETTERS
                                          and any(f"-{letter}" in valued for letter in letters & {"o", "O"}))
@@ -137,9 +146,11 @@ def literal_stdin_programs(command: str):
         heads = _StageHeads(stage)
         for match in _PROCSUB_RE.finditer(stage):
             # The prefix is read only for a closed body that prints, and tokenized once per stage
-            # (_StageHeads): re-tokenizing it for each printing `<(` was quadratic.
+            # (_StageHeads): re-tokenizing it for each printing `<(` was quadratic. A bare `<(` is read only
+            # as the script, so a stdin rcfile does not make it run (`bash --rcfile /dev/stdin -i x.sh <(…)`).
             end = closing.get(match.end() - 1)
-            if end is not None and (text := _printed(argv(stage[match.end():end]))) and heads.feeds(match.start()):
+            if end is not None and (text := _printed(argv(stage[match.end():end]))) \
+                    and heads.feeds(match.start(), rcfile=match.group() != "<("):
                 yield text
 
 
@@ -156,7 +167,7 @@ class _StageHeads:
         self.stage = stage
         self.lexers: dict[int, _PrefixTokens] = {}
 
-    def feeds(self, end: int) -> bool:
+    def feeds(self, end: int, rcfile: bool = True) -> bool:
         from approval.detection.wrappers import _wrapper_prefix_end
 
         body = self.stage[:end].lstrip()
@@ -166,7 +177,7 @@ class _StageHeads:
         lexer = self.lexers.get(start)
         if lexer is None:
             lexer = self.lexers[start] = _PrefixTokens(self.stage, start)
-        return lexer.feeds(lead + len(segment))
+        return lexer.feeds(lead + len(segment), rcfile)
 
 
 class _PrefixTokens:
@@ -180,11 +191,12 @@ class _PrefixTokens:
         self.state, self.quoted, self.escaped_from = " ", False, " "
         self.chars: list[str] = []  # the token being read (a list: appending to a str is quadratic)
         self.tokens: list[str] = []
-        self.cut: int | None = None  # tokens[:cut] decide _reads_stdin_program for any longer token list
-        self.cut_reads = False
+        # rcfile -> (cut, reads): tokens[:cut] decide _reads_stdin_program(…, rcfile) for any longer token list
+        self.cuts: dict[bool, tuple[int, bool]] = {}
 
-    def feeds(self, end: int) -> bool:
-        """``_reads_stdin_program(head) or (bool(head) and head[-1] in ("source", "."))`` for the tokens at *end*."""
+    def feeds(self, end: int, rcfile: bool = True) -> bool:
+        """``_reads_stdin_program(head, rcfile) or (bool(head) and head[-1] in ("source", "."))`` for the tokens
+        at *end*."""
         while self.pos < end:
             self._step(self.text[self.pos])
             self.pos += 1
@@ -194,14 +206,12 @@ class _PrefixTokens:
         last = partial if partial is not None else (self.tokens[-1] if self.tokens else None)
         if last is None:
             return False
-        if self.cut is None:
-            self.cut = _decisive_prefix(self.tokens)
-            if self.cut is not None:
-                self.cut_reads = _reads_stdin_program(self.tokens[:self.cut])
-        if self.cut is not None:
-            reads = self.cut_reads
+        if rcfile not in self.cuts and (cut := _decisive_prefix(self.tokens, rcfile)) is not None:
+            self.cuts[rcfile] = (cut, _reads_stdin_program(self.tokens[:cut], rcfile))
+        if rcfile in self.cuts:
+            reads = self.cuts[rcfile][1]
         else:
-            reads = _reads_stdin_program(self.tokens + ([partial] if partial is not None else []))
+            reads = _reads_stdin_program(self.tokens + ([partial] if partial is not None else []), rcfile)
         return reads or last in ("source", ".")
 
     def _emit(self) -> None:
@@ -257,15 +267,15 @@ class _PrefixTokens:
             self.chars.append(char)
 
 
-def _decisive_prefix(tokens: list[str]) -> int | None:
-    """A length n where ``_reads_stdin_program`` of any list starting with ``tokens[:n]`` is that of
+def _decisive_prefix(tokens: list[str], rcfile: bool = True) -> int | None:
+    """A length n where ``_reads_stdin_program(…, rcfile)`` of any list starting with ``tokens[:n]`` is that of
     ``tokens[:n]``, or None while *tokens* is too short to tell. It reads ``argv[0]``, ``argv[1]``, the script
     word (:func:`_script_word`, the same walk, so each index it finds is fixed by the words before it), and
     ``_bash_exec_payload``'s option walk, which stops at or before the first non-option that does not follow
     an option (only an option consumes the next word)."""
     stop = next((index for index in range(1, len(tokens)) if not tokens[index].startswith(("-", "+"))
                  and (index == 1 or not tokens[index - 1].startswith(("-", "+")))), None)
-    if stop is None or (word := _script_word(tokens)) is None:
+    if stop is None or (word := _script_word(tokens, rcfile)) is None:
         return None
     return max(word, stop) + 1
 

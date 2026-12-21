@@ -77,7 +77,7 @@ def executed_sudo_listings(command: str, capped: list[str] | None = None, depth:
             continue
         if listed := _listed(stage, match.end(), peel=True, evals=evals, capped=capped):
             head = argv(stage[:match.start()])
-            if _reads_stdin_program(head) or (bool(head) and head[-1] in ("source", ".")):
+            if _reads_stdin_program(head, rcfile=match.group() != "<(") or (bool(head) and head[-1] in ("source", ".")):
                 yield listed
 
 
