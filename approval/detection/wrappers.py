@@ -368,15 +368,23 @@ def _su_command_payload(args: list[str]) -> str | None:
 def _carried_payloads(command: str, capped: list[str] | None = None):
     """Literal command strings that env -S, su -c, runuser -c or a shell -c would run; *capped* as for
     ``executed_sudo_listings``."""
-    from approval.detection.patterns import (
-        _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
-        _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
-        _shell_segment_tokens,
-    )
+    from approval.detection.patterns import _execution_flag_findings  # health: allow PLC0415 -- patterns reads this module's tables lazily, as every helper here reads patterns
 
     for _, payload in _execution_flag_findings(command):
         if payload:
             yield payload
+    yield from launcher_payloads(command)
+    yield from literal_stdin_programs(command)  # fork (2026-12-20): `echo reboot | sh`, `sh <<< reboot`
+    yield from executed_sudo_listings(command, capped)  # fork (2026-12-20): `$(sudo -l reboot)`, `sudo -l reboot | sh`
+
+
+def launcher_payloads(command: str):
+    """The command strings that env -S, su -c, runuser -c, find -exec and the string launchers in *command* run."""
+    from approval.detection.patterns import (  # health: allow PLC0415 -- patterns reads this module's tables lazily, as every helper here reads patterns
+        _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _iter_top_level_shell_segments,
+        _shell_command_segment, _shell_segment_tokens,
+    )
+
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
@@ -389,13 +397,18 @@ def _carried_payloads(command: str, capped: list[str] | None = None):
                 continue
             if name == "find":
                 yield from find_exec_commands(tokens[1:])
-                continue
-            payload = (_env_split_payload(tokens) if name == "env"
-                       else _su_command_payload(tokens[1:]) if name in ("su", "runuser") else None)
-            if payload or (payload := launcher_command(name, tokens[1:])):
+            elif payload := launcher_payload(name, tokens):
                 yield payload
-    yield from literal_stdin_programs(command)  # fork (2026-12-20): `echo reboot | sh`, `sh <<< reboot`
-    yield from executed_sudo_listings(command, capped)  # fork (2026-12-20): `$(sudo -l reboot)`, `sudo -l reboot | sh`
+
+
+def launcher_payload(name: str, tokens: list[str]) -> str | None:
+    """The command string the launcher *name* (argv *tokens*, the launcher first) runs: env -S's split string,
+    su / runuser's -c string, or :func:`launcher_command`'s; None for any other program."""
+    from approval.detection.patterns import _env_split_payload  # health: allow PLC0415 -- patterns reads this module's tables lazily, as every helper here reads patterns
+
+    payload = (_env_split_payload(tokens) if name == "env"
+               else _su_command_payload(tokens[1:]) if name in ("su", "runuser") else None)
+    return payload or launcher_command(name, tokens[1:])
 
 
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})

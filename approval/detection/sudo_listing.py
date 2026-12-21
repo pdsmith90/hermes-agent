@@ -5,8 +5,15 @@ listing alone (``patterns._POWER_CMDPOS``). The shell runs that path, though, wh
 command: ``$(sudo -l reboot)``, `` `sudo -l reboot` ``, ``eval "$(sudo -l reboot)"``, ``sudo -l reboot | sh``,
 ``bash < <(sudo -l reboot)``. :func:`executed_sudo_listings` yields each such listing with its list flags
 dropped (``sudo reboot``), so the floor reads it as the command it runs. A listing whose output is data
-(``echo $(sudo -l reboot)``, ``sudo -l reboot | tee log``, ``x=$(sudo -l reboot)``) yields nothing, and output
-kept in a variable and run later is not followed. Heuristic hardening, not a security boundary.
+(``echo $(sudo -l reboot)``, ``sudo -l reboot | tee log``, ``x=$(sudo -l reboot)``) yields nothing.
+
+Hardening round 3 (2026-12-21) follows the output further, on the shell's own structure (:func:`_flows`): a
+stage *emits* a listing when it is one (behind wrappers, eval or a group), or prints one it got as an argument
+or a process substitution (``echo $(…)``, ``cat <(…)``); the output passes along a pipeline; a stage *runs* it
+when it is a program that runs its stdin, a group or eval code holding one (``| (sh)``, ``| eval 'cat | sh'``),
+a launcher's command (``| su -c sh``) or ``xargs`` running its items as the program (``| xargs sudo``). Output
+saved to a variable or a file and run later (``x=$(…); $x``, ``> f; sh f``) is put back where it is read
+(:func:`_readings`). Heuristic hardening, not a security boundary.
 """
 
 import itertools
@@ -20,21 +27,60 @@ _MAY_LIST_RE = re.compile(r"s[\\'\"]*u[\\'\"]*d[\\'\"]*o", re.IGNORECASE)
 _NON_INTERACTIVE_RE = re.compile(r"-n+|--non-interactive")
 _LIST_FLAG_RE = re.compile(r"-n*l[ln]*|--list")
 _DQ_ESCAPE_RE = re.compile(r"\\([$`])")
+# `${S:-sudo}`, `${S=sudo}`: the word a parameter expansion stands for when the variable is unset.
+_PARAM_DEFAULT_RE = re.compile(r"\$\{[A-Za-z_]\w*:?[-=](.*)\}")
+# `x=$(…)` / `x="$(…)"` / ``x=`…` ``: an assignment whose value is one command substitution.
+_ASSIGNED_RE = re.compile(r"([A-Za-z_]\w*)=(?=\"?(?:\$\(|`))")
+_DECLARING_RE = re.compile(r"(?:^|\s)(?:export|local|declare|typeset|readonly)(?:\s+[-+]\w+)*\s+\Z")
+# A redirection's target file (`> f`, `>> f`, `2> f`, `&> f`); `>&1` duplicates a descriptor instead.
+_REDIRECT_TARGET_RE = re.compile(r"(?:&>>?|(?<![<>&])\d?>>?)\s*(?![&>(])([^\s;&|<>()]+)")
+_MAX_FLOW_READINGS = 8
+# Reserved words a stage may start with before its command (`if sudo -l reboot | sh; then`, `do … | sh`).
+_RESERVED_LEAD_RE = re.compile(r"\s*(?:(?:if|then|elif|else|do|while|until|!)\s+)+")
+# Over-deep code is recorded only when it may hold a listing (a sudo word and a list flag).
+_MAY_LIST_FLAG_RE = re.compile(r"(?<!\S)(?:-n*l[ln]*|--list)(?!\S)")
 
 
 def executed_sudo_listings(command: str, capped: list[str] | None = None, depth: int = 0):
     """``sudo CMD`` for each sudo listing in *command* whose printed path the shell runs. eval code nested past
     the floor's ``_MAX_EVAL_NESTING`` is recorded in *capped*, as the floor's own walk does, so the caller
     fails closed."""
+    if "-" not in command or not _MAY_LIST_RE.search(command):
+        return
+    seen = set()
+    for reading in _readings(command, depth):
+        for listed in _executed(reading, capped, depth):
+            if listed not in seen:
+                seen.add(listed)
+                yield listed
+
+
+def _readings(command: str, depth: int):
+    """*command*, then the other texts the shell reads it as: its ``\\<newline>`` continuations joined (fix
+    review 6 S2); at the top level, a ``\\$`` / ``\\``` that a ``-c`` string kept read bare, as the shell that
+    runs the string reads it (S3; eval code gets this from :func:`_executed`); and a listing saved to a
+    variable or a file put back where it is read (decision 30)."""
+    from approval.detection.patterns import _LINE_CONTINUATION_RE, _MAX_EVAL_NESTING
+
+    yield command
+    joined = _LINE_CONTINUATION_RE.sub(r"\1", command) if "\\\n" in command or "\\\r\n" in command else command
+    if joined != command:
+        yield joined
+    if not depth and (bare := _DQ_ESCAPE_RE.sub(r"\1", joined)) != joined:
+        yield bare
+    evals = _MAX_EVAL_NESTING - depth
+    yield from itertools.islice(itertools.chain(_variable_flows(joined, evals), _file_flows(joined, evals)),
+                                _MAX_FLOW_READINGS)
+
+
+def _executed(command: str, capped: list[str] | None, depth: int):
     from approval.detection.literal_stdin import _PROCSUB_RE, _pipeline_stages, _reads_stdin_program
     from approval.detection.patterns import (
         _MAX_EVAL_NESTING, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _nested_payloads,
         _shell_segment_tokens,
     )
-    from approval.detection.wrappers import _wrapper_prefix_end
+    from approval.detection.wrappers import _wrapper_prefix_end, launcher_payloads
 
-    if "-" not in command or not _MAY_LIST_RE.search(command):
-        return
     evals = _MAX_EVAL_NESTING - depth  # the evals a stage, a substitution or a listing may still unwrap
     # The output is the command: a command word that is one whole `$(…)` / backtick substitution. A listing
     # nested deeper in it still feeds that output (`$(echo $(sudo -l reboot))`), so only the outermost such
@@ -57,6 +103,10 @@ def executed_sudo_listings(command: str, capped: list[str] | None = None, depth:
             yield from executed_sudo_listings(payload, capped, payload_depth)
             if payload_depth > depth and (bare := _DQ_ESCAPE_RE.sub(r"\1", payload)) != payload:
                 yield from executed_sudo_listings(bare, capped, payload_depth)
+    # The same holds for su -c, runuser -c, env -S and the other launchers inside eval code (decision 47).
+    if depth:
+        for payload in launcher_payloads(command):
+            yield from executed_sudo_listings(payload, capped, depth)
 
     def argv(segment: str) -> list[str]:
         segment = _unevaled(segment, evals, capped).strip()
@@ -71,7 +121,6 @@ def executed_sudo_listings(command: str, capped: list[str] | None = None, depth:
                 and _reads_stdin_program(argv(right)):
             yield listed
     # The output is a shell's stdin or script, or sourced: `bash < <(sudo -l reboot)`, `source <(sudo -l x)`.
-    # Only a stage's first process substitution can be one (a later one follows the first as an argument).
     for stage in stages:
         if stage is None or (match := _PROCSUB_RE.search(stage)) is None:
             continue
@@ -79,6 +128,284 @@ def executed_sudo_listings(command: str, capped: list[str] | None = None, depth:
             head = argv(stage[:match.start()])
             if _reads_stdin_program(head, rcfile=match.group() != "<(") or (bool(head) and head[-1] in ("source", ".")):
                 yield listed
+    yield from _flows(command, evals, capped, 0)
+
+
+def _flows(code: str, evals: int, capped: list[str] | None, nest: int):
+    """The listings whose output *code* runs, read on its pipelines, groups and substitutions (hardening round
+    3): the output passes along a pipeline to a stage that runs it (:func:`_runs_stdin`), to an output process
+    substitution that runs it (``> >(sh)``), or reaches a shell as its stdin, script or rcfile through any
+    process substitution of the stage (``bash … <(true) < <(sudo -l reboot)``, fix review 7 S3). Group,
+    substitution and process-substitution bodies are read the same way, *nest* levels deep; past
+    ``_MAX_EVAL_NESTING`` levels the code is recorded in *capped*."""
+    from approval.detection.patterns import _MAX_EVAL_NESTING, _iter_shell_command_word_spans
+
+    if nest > _MAX_EVAL_NESTING:
+        if capped is not None and _MAY_LIST_RE.search(code) and _MAY_LIST_FLAG_RE.search(code):
+            capped.append(code)
+        return
+    for pipeline in _pipelines(code):
+        output: list[str] = []
+        for start, end in pipeline:
+            stage = code[start:end]
+            if output and _runs_stdin(stage, evals, nest):
+                yield from output
+            output = output + _emits(stage, evals, nest)
+            if output and any(_code_runs_stdin(body, evals, nest + 1) for body in _bodies(stage, "output")):
+                yield from output
+            yield from _fed_procsubs(stage, evals, nest)
+            group = _group_body(stage)
+            for body in ([group] if group is not None else []) + _bodies(stage, "input") + _bodies(stage, "output"):
+                yield from _flows(body, evals, capped, nest + 1)
+            if (spliced := _xargs_arg_file(stage)) is not None:
+                yield from _flows(spliced, evals, capped, nest + 1)
+    # A command word that is or holds a substitution runs what that substitution emits: `$(bwrap … sudo -l
+    # reboot)`, `""$(sudo -l reboot)`, `$(sudo -l reboot)''` (fix review 6 N3).
+    for _, _, word in _iter_shell_command_word_spans(code):
+        for body in _bodies(word, "substitution"):
+            yield from _emitted(body, evals, nest + 1)
+
+
+def _emits(stage: str, evals: int, nest: int) -> list[str]:
+    """The listings whose output *stage* writes: a listing (behind wrappers or eval), a group or eval code that
+    emits one, or a command that gets one in a substitution or an input process substitution and prints it."""
+    group = _group_body(stage)
+    if group is not None:
+        return _emitted(group, evals, nest + 1)
+    if listed := _listed(stage.strip(), 0, peel=True, evals=evals):
+        return [listed]
+    code, left = _uneval(stage, evals, None)
+    if code is not stage:
+        return _emitted(code, left, nest + 1)
+    return [listed for body in _bodies(stage, "input") for listed in _emitted(body, evals, nest + 1)]
+
+
+def _emitted(code: str, evals: int, nest: int) -> list[str]:
+    from approval.detection.patterns import _MAX_EVAL_NESTING
+
+    if nest > _MAX_EVAL_NESTING:
+        return []
+    return [listed for pipeline in _pipelines(code) for start, end in pipeline
+            for listed in _emits(code[start:end], evals, nest)]
+
+
+def _runs_stdin(stage: str, evals: int, nest: int) -> bool:
+    """Whether *stage* runs the text on its stdin: a program that reads it as code (``literal_stdin``'s test,
+    with BASH_ENV / ENV), a group or eval code with such a program (``(sh)``, ``eval 'cat | sh'``), a launcher
+    whose command is one (``su -c sh``), or xargs making the text its program (``xargs sudo``, ``xargs bash -c``)."""
+    from approval.detection.literal_stdin import reads_stdin_stage
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _shell_segment_tokens
+    from approval.detection.wrappers import _wrapper_prefix_end, launcher_payload
+
+    group = _group_body(stage)
+    if group is not None:
+        return _code_runs_stdin(group, evals, nest + 1)
+    code, left = _uneval(stage, evals, None)
+    if code is not stage:
+        return _code_runs_stdin(code, left, nest + 1)
+    if reads_stdin_stage(stage):
+        return True
+    segment = stage.strip()
+    chain: list[int] = []
+    program = _wrapper_prefix_end(segment, 0, chain)
+    for start in [*chain, program]:
+        tokens = _shell_segment_tokens(segment, start) or []
+        name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(tokens[0]))[-1].lower() if tokens else ""
+        if name == "xargs":
+            return _xargs_runs_items(tokens)
+        if start == program and (payload := launcher_payload(name, tokens)):
+            return _code_runs_stdin(payload, evals, nest + 1)
+    return False
+
+
+def _code_runs_stdin(code: str, evals: int, nest: int) -> bool:
+    from approval.detection.patterns import _MAX_EVAL_NESTING
+
+    return nest <= _MAX_EVAL_NESTING and any(
+        _runs_stdin(code[start:end], evals, nest) for pipeline in _pipelines(code) for start, end in pipeline)
+
+
+def _xargs_runs_items(tokens: list[str]) -> bool:
+    """Whether ``xargs …`` (*tokens*) runs its input items as the program: its command is only wrappers
+    (``xargs sudo``, ``xargs nice``), or a shell or interpreter whose code the items become (``xargs -0 bash -c``)."""
+    from approval.detection.patterns import _argv_carried_program
+    from approval.detection.stdin_programs import _xargs_stdin_program
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    values = tokens[1:]
+    program = _argv_carried_program("xargs", values)
+    if program is None or program >= len(values):
+        return False  # no command: xargs runs echo
+    command = shlex.join(values[program:]) + " x"
+    if _wrapper_prefix_end(command, 0) == len(command) - 1:
+        return True
+    return _xargs_stdin_program(0, [(0, 0, token) for token in tokens], values) is not None
+
+
+def _xargs_arg_file(stage: str) -> str | None:
+    """``xargs -a <(…) sh -c`` read as ``… | xargs sh -c``: the process substitution is the file xargs reads."""
+    from approval.detection.stdin_programs import _xargs_arg_file_splice
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    if "xargs" not in stage:
+        return None
+    segment = stage.strip()
+    chain: list[int] = []
+    _wrapper_prefix_end(segment, 0, chain)
+    for start in chain:
+        if segment.startswith("xargs", start) and (spliced := _xargs_arg_file_splice(segment, start)):
+            return spliced[2].lstrip()
+    return None
+
+
+def _fed_procsubs(stage: str, evals: int, nest: int):
+    """Listings that a process substitution of *stage* hands its shell as stdin, script or rcfile, or to
+    ``source``: every one in the stage, including one on fd N the shell reads (``--rcfile /dev/fd/3``)."""
+    from approval.detection.literal_stdin import _PROCSUB_RE, _StageHeads, _closing_parens, _env_reads_stdin, fd_stdin_stage
+
+    if "<" not in stage or "(" not in stage:
+        return
+    for reading in filter(None, (stage, fd_stdin_stage(stage))):
+        closing, heads = _closing_parens(reading), _StageHeads(reading)
+        for match in _PROCSUB_RE.finditer(reading):
+            end = closing.get(match.end() - 1)
+            if end is None or not (listed := _emitted(reading[match.end():end], evals, nest + 1)):
+                continue
+            stdin = match.group() != "<("
+            if heads.feeds(match.start(), rcfile=stdin) or (stdin and _env_reads_stdin(reading[:match.start()])):
+                yield from listed
+
+
+def _pipelines(code: str) -> list[list[tuple[int, int]]]:
+    """The ``(start, end)`` spans of the top-level pipelines' stages of *code*. Quotes, substitutions,
+    ``( … )``, ``{ …; }`` and process substitutions stay inside one stage; ``|&`` joins two stages, and the
+    ``&`` of ``>&``, ``<&`` and ``&>`` is a redirection, not a separator (decision 30)."""
+    from approval.detection.parser_budget import _scan_shell
+
+    pipelines, stages, start, depth, skip = [], [], 0, 0, -1
+    for kind, i, j, quote in _scan_shell(code, subst="uq", brace=True, comments=True):
+        if kind != "char" or quote is not None or i < skip:
+            continue
+        char = code[i]
+        if char in "({" and (char == "(" or _brace_word(code, i)):
+            depth += 1
+        elif char in ")}" and (char == ")" or _brace_word(code, i)):
+            depth = max(depth - 1, 0)
+        if depth or char not in "|&;\n":
+            continue
+        before, after = code[i - 1:i], code[i + 1:i + 2]
+        if char == "&" and (before in ("<", ">") or after == ">"):
+            continue
+        stages.append((start, i))
+        start = j
+        if char == "|" and before not in ("|", ">") and after != "|":
+            if after == "&":
+                start = skip = i + 2
+            continue
+        pipelines.append(stages)
+        stages = []
+    stages.append((start, len(code)))
+    pipelines.append(stages)
+    return [kept for pipeline in pipelines
+            if (kept := [(_stage_start(code, s, e), e) for s, e in pipeline if code[s:e].strip()])]
+
+
+def _stage_start(code: str, start: int, end: int) -> int:
+    """Where the command of the stage ``code[start:end]`` starts, after any leading reserved words."""
+    match = _RESERVED_LEAD_RE.match(code, start, end)
+    return match.end() if match else start
+
+
+def _brace_word(code: str, i: int) -> bool:
+    """Whether the ``{`` / ``}`` at *i* is the reserved word of a group, not text (``a{b,c}``, ``{}``)."""
+    if code[i] == "{":
+        return code[i + 1:i + 2].isspace() and (code[max(0, i - 64):i].rstrip()[-1:] or ";") in ";&|({\n"
+    return (code[i - 1:i] or " ").isspace() or code[i - 1:i] == ";"
+
+
+def _group_body(stage: str) -> str | None:
+    """The code of a ``( … )`` subshell or ``{ …; }`` group that *stage* is, else None."""
+    from approval.detection.literal_stdin import _closing_parens
+
+    text = stage.strip()
+    if text.startswith("(") and not text.startswith("(("):
+        close = _closing_parens(text).get(0)
+        return text[1:close] if close is not None else None
+    if text[:1] == "{" and text[1:2].isspace() and (close := text.rfind("}")) > 0:
+        return text[1:close]
+    return None
+
+
+def _bodies(text: str, kind: str) -> list[str]:
+    """The code inside *text*'s top-level substitutions and process substitutions, outside single quotes:
+    *kind* ``substitution`` (``$(…)``, backticks), ``input`` (those and ``<(…)``) or ``output`` (``>(…)``)."""
+    from approval.detection.literal_stdin import _closing_parens
+    from approval.detection.parser_budget import _scan_shell
+
+    if "(" not in text and "`" not in text:
+        return []
+    bodies, closing = [], None
+    for step, i, j, quote in _scan_shell(text, subst="uq"):
+        if step == "subst" and kind != "output" and j is not None:
+            bodies.append(text[i + 1:j - 1] if text[i] == "`" else text[i + 2:j - 1])
+        elif step == "char" and quote is None and text.startswith("(", i + 1) and kind != "substitution" \
+                and text[i] == ("<" if kind == "input" else ">"):
+            closing = _closing_parens(text) if closing is None else closing
+            if (end := closing.get(i + 1)) is not None:
+                bodies.append(text[i + 2:end])
+    return bodies
+
+
+def _variable_flows(command: str, evals: int):
+    """``x=$(sudo -l reboot); $x``: *command* with each later ``$x`` / ``${x}`` replaced by the listing, so the
+    command word, ``eval $x`` or ``echo $x | sh`` reads as the plain form."""
+    from approval.detection.patterns import _iter_shell_command_starts, _read_shell_word
+
+    if "=" not in command:
+        return
+    starts = None
+    for match in _ASSIGNED_RE.finditer(command):
+        starts = set(_iter_shell_command_starts(command)) if starts is None else starts
+        if match.start() not in starts and not _DECLARING_RE.search(command, max(0, match.start() - 64), match.start()):
+            continue
+        _, value_end, value = _read_shell_word(command, match.end())
+        body = _substitution_body(value)
+        listed = _emitted(body, evals, 1) if body is not None else []
+        if listed:
+            name, canon = match.group(1), "$(" + "; ".join(_canonical(item) for item in listed) + ")"
+            tail = re.sub(rf"\$(?:\{{{name}\}}|{name}(?!\w))", lambda _: canon, command[value_end:])
+            if tail != command[value_end:]:
+                yield command[:value_end] + tail
+
+
+def _file_flows(command: str, evals: int):
+    """``sudo -l reboot > f; sh f``, ``… | tee f; source f``: *command* with each later word ``f`` replaced by
+    ``<(listing)``, so ``sh f``, ``sh < f``, ``source f`` and ``cat f | sh`` read as the process-substitution forms."""
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _shell_segment_tokens
+
+    if ">" not in command and "tee" not in command:
+        return
+    for pipeline in _pipelines(command):
+        output: list[str] = []
+        for start, end in pipeline:
+            stage = command[start:end]
+            output = output + _emits(stage, evals, 1)
+            if not output:
+                continue
+            files = [match.group(1) for match in _REDIRECT_TARGET_RE.finditer(stage)]
+            tokens = _shell_segment_tokens(stage.strip(), 0) or []
+            if tokens and os.path.basename(_deobfuscate_shell_word_for_detection(tokens[0])) == "tee":
+                files += [token for token in tokens[1:] if not token.startswith("-")]
+            canon = "<(" + "; ".join(_canonical(item) for item in output) + ")"
+            for name in filter(None, dict.fromkeys(map(_deobfuscate_shell_word_for_detection, files))):
+                tail = re.sub(rf"(?<![\w./~-]){re.escape(name)}(?![\w./~-])", lambda _: canon, command[end:])
+                if tail != command[end:]:
+                    yield command[:end] + tail
+
+
+def _canonical(listed: str) -> str:
+    """The plain listing (``sudo -l CMD``) for a yield ``sudo CMD``."""
+    return "sudo -l " + listed.removeprefix("sudo ")
 
 
 def _substitution_body(word: str) -> str | None:
@@ -93,6 +420,8 @@ def _substitution_body(word: str) -> str | None:
 
 
 def _is_sudo(word: str) -> bool:
+    if match := _PARAM_DEFAULT_RE.fullmatch(word):
+        word = match.group(1)
     return os.path.basename(word).lower() == "sudo"
 
 
@@ -104,6 +433,11 @@ def _unevaled(text: str, evals: int, capped: list[str] | None) -> str:
     """*text* with each leading ``eval`` replaced by the code it runs (``eval eval 'bash -s'`` is ``bash -s``),
     at most *evals* of them, so a pipe or a process substitution joins what eval runs. Code that still starts
     with eval past that is recorded in *capped*, as the floor's own walk does."""
+    return _uneval(text, evals, capped)[0]
+
+
+def _uneval(text: str, evals: int, capped: list[str] | None) -> tuple[str, int]:
+    """:func:`_unevaled` and the evals still left; *text* itself (the same object) when it runs no eval."""
     from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _eval_payload, _shell_segment_tokens
     from approval.detection.wrappers import _wrapper_prefix_end
 
@@ -111,24 +445,27 @@ def _unevaled(text: str, evals: int, capped: list[str] | None) -> str:
         segment = text.strip()
         tokens = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
         if not tokens or not _is_eval(_deobfuscate_shell_word_for_detection(tokens[0])):
-            return text
+            return text, evals
         if evals <= 0:
             if capped is not None:
                 capped.append(text)
-            return text
+            return text, evals
         text, evals = _eval_payload(tokens[1:]) or "", evals - 1
 
 
 def _listed(text: str, start: int, *, peel: bool = False, evals: int = 0,
             capped: list[str] | None = None) -> str | None:
     """``sudo CMD`` when the command at *start* in *text* is a listing ``_SUDO_LIST`` exempts, else None. An
-    ``eval`` there is read through, up to *evals* of them (:func:`_unevaled`)."""
+    ``eval`` there is read through, up to *evals* of them (:func:`_unevaled`). With *peel*, wrappers before it
+    are skipped, up to the ``sudo`` whose list flag stops the wrapper walk (``nice sudo -l reboot``)."""
     from approval.detection.patterns import _shell_command_segment, _shell_segment_tokens, _skip_shell_whitespace
     from approval.detection.wrappers import _wrapper_prefix_end
 
     start = _skip_shell_whitespace(text, start)
     if peel:
-        start = _wrapper_prefix_end(text, start)
+        chain: list[int] = []
+        end = _wrapper_prefix_end(text, start, chain)
+        start = chain[-1] if end == start and chain else end
     segment = _shell_command_segment(text, start)
     code = _unevaled(segment, evals, capped)
     if code is not segment:
