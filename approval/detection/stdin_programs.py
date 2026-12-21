@@ -12,7 +12,9 @@ does not reach:
   text is the program, as for ``| bash``; with ``-I``/``-i``, a command string holding the replace string is
   the same. An interpreter's ``-c``/``-e`` with no code, likewise;
 * an interpreter whose ``-c``/``-e`` code reads its own stdin and evaluates it
-  (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``.
+  (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``;
+* ``xargs -a <(curl …) bash -c`` (``--arg-file``): the process substitution is xargs's input file, so the
+  command reads as ``curl … | xargs bash -c``.
 
 Each splice reads as the plain form, so the floor gives the verdict that form already gets. Heuristic
 hardening of the in-process approval floor, not a security boundary.
@@ -107,7 +109,7 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
     if name == "env":
         return _env_split_splice(text, start, words)
     if name == "xargs":
-        return _xargs_stdin_program(start, words, values)
+        return _xargs_arg_file_splice(text, start) or _xargs_stdin_program(start, words, values)
     family = _interpreter_family(name)
     if family is not None and _evaluates_stdin(family, values):
         return start, words[-1][1], " \n" + name, None
@@ -134,6 +136,50 @@ def _env_split_splice(text: str, start: int, words):
     tokens = _shell_segment_tokens(_shell_command_segment(text, start), 0)
     payload = _env_split_payload(tokens) if tokens else None
     return (start, words[-1][1], " \n" + payload, None) if payload else None
+
+
+def _command_with_procsubs(text: str, start: int) -> tuple[int, list[tuple[int, int]]]:
+    """``(end, spans)``: where the command at *start* ends, and the ``(open, close)`` span of each top-level
+    ``<(…)`` / ``>(…)`` in it. Unlike ``patterns._shell_command_segment``, the parentheses of a process
+    substitution belong to the command and its separators inside them do not end it."""
+    from approval.detection.parser_budget import _scan_shell
+
+    spans, depth, opened, end, redirect_end = [], 0, 0, len(text), -1
+    for kind, i, j, quote in _scan_shell(text, start, subst="uq", brace=True, comments=True):
+        char = text[i] if kind == "char" and quote is None else ""
+        if kind == "comment" and not depth:
+            end = i
+            break
+        if char == "(" and (depth or text[i - 1:i] in ("<", ">")):
+            opened = i - 1 if not depth else opened
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if not depth:
+                spans.append((opened, j))
+        elif char and not depth and char in ";&|\n)`" and not (
+                (char == "&" and (redirect_end == i or text.startswith(">", j)))
+                or (char == "|" and redirect_end == i and text[i - 1] == ">")):
+            end = i
+            break
+        redirect_end = j if char and char in "<>" else -1
+    return end, spans
+
+
+_ARG_FILE_OPTION_RE = re.compile(r"(?<!\S)(?:(-[0oprtx]*)a|(--a[\w-]*)=?)\s*\Z")
+
+
+def _xargs_arg_file_splice(text: str, start: int):
+    """`xargs -a <(curl …) bash -c`: the process substitution is the file xargs reads its items from, so the
+    command reads as `curl … | xargs bash -c`, which the rules for xargs on a pipe already read."""
+    end, spans = _command_with_procsubs(text, start)
+    for opened, closed in spans:
+        option = _ARG_FILE_OPTION_RE.search(text, start, opened)
+        long_name = option and option.group(2)
+        if option and (not long_name or "--arg-file".startswith(long_name)):
+            body, flags = text[opened + 2:closed - 1], (option.group(1) or "").removeprefix("-")
+            return start, end, f" \n{body} | {text[start:option.start()]}{'-' + flags if flags else ''}{text[closed:end]}".rstrip(), None
+    return None
 
 
 def _xargs_stdin_program(start: int, words, values: list[str]):
