@@ -8,7 +8,8 @@ A repeated IDENTICAL call never ends the turn on any surface but platform cron: 
 threshold the decision is a ``steer`` that tells the model, inside the tool result, how many
 times it made the call and that it must change approach or answer. The iteration budget is the
 backstop for a model that ignores it (#96247). On platform cron (``identical_halt_enabled``)
-the turn's first such decision, including the before-call refusals, stops the turn instead.
+the turn's first such decision, including the before-call refusals, stops the turn instead,
+except on a throttled (rate-limited) failure, which keeps the steer and never counts toward a stop.
 """
 
 from __future__ import annotations
@@ -372,6 +373,8 @@ class ToolCallGuardrailController:
 
     def reset_for_turn(self) -> None:
         self._exact_failure_counts: dict[ToolCallSignature, int] = {}
+        # The same count without the throttled failures: on platform cron only THIS reaches the block.
+        self._exact_real_failure_counts: dict[ToolCallSignature, int] = {}
         # tool -> DISTINCT failing signatures this turn. An identical repeat is the exact-failure
         # steer's job, never this halt's, so repeats add nothing here (#96247).
         self._same_tool_failure_sigs: dict[str, set[ToolCallSignature]] = {}
@@ -396,9 +399,10 @@ class ToolCallGuardrailController:
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
-        # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
+        # (signature, result_hash, repeatable, throttled) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
-        self._call_history: deque[tuple[ToolCallSignature, str, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
+        # The last flag is whether the call's result was a throttled failure.
+        self._call_history: deque[tuple[ToolCallSignature, str, bool, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
         # tool_call_id -> spillover path, so a stub referencing a persisted-output preview can't dangle.
         self._persisted_result_paths: dict[str, str] = {}
         self._turn_web_search_count = 0
@@ -443,10 +447,14 @@ class ToolCallGuardrailController:
             return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
         # A mutation since this call last failed makes the retry a new experiment.
-        exact_count = 0 if self._progress_since_failure.get(signature) else self._exact_failure_counts.get(signature, 0)
+        progressed = self._progress_since_failure.get(signature)
+        exact_count = 0 if progressed else self._exact_failure_counts.get(signature, 0)
         if exact_count >= self.config.exact_failure_block_after:
-            if self._halts_identical():
-                return self._decide("block", "repeated_exact_failure_block", tool_name, exact_count, signature)
+            # On platform cron the block counts only the calls that failed for real: a throttled call
+            # retried after its cooldown is not a replay. Throttled repeats still draw the steer below.
+            real_count = 0 if progressed else self._exact_real_failure_counts.get(signature, 0)
+            if real_count >= self.config.exact_failure_block_after and self._halts_identical():
+                return self._decide("block", "repeated_exact_failure_block", tool_name, real_count, signature)
             self._exact_failure_counts[signature] = exact_count + 1
             return self._steer("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)
         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
@@ -467,10 +475,11 @@ class ToolCallGuardrailController:
         return self.config.identical_halt_enabled and self._halt_decision is None
 
     def _identical_steer(self, kind: str, tool_name: str, count: int, signature: ToolCallSignature,
-                         **fmt: Any) -> ToolGuardrailDecision:
+                         *, throttled: bool = False, **fmt: Any) -> ToolGuardrailDecision:
         """The streak or cycle steer; with ``identical_halt_enabled`` (platform cron) the turn's first one
-        is a halt (``<kind>_halt``), which the agent loop ends the turn on."""
-        if self._halts_identical():
+        is a halt (``<kind>_halt``), which the agent loop ends the turn on. A throttled result is never
+        halted on: it keeps the steer."""
+        if self._halts_identical() and not throttled:
             return self._decide("halt", f"{kind}_halt", tool_name, count, signature, **fmt)
         return self._steer(f"{kind}_steer", tool_name, count, signature, **fmt)
 
@@ -491,12 +500,16 @@ class ToolCallGuardrailController:
             # a mutation since the last identical failure restarts the exact-args streak.
             if self._progress_since_failure.pop(signature, False):
                 self._exact_failure_counts.pop(signature, None)
+                self._exact_real_failure_counts.pop(signature, None)
             # A throttled call retried after its cooldown is the correct move, so it never draws the
             # exact-args "stop retrying unchanged" warning. It still counts toward the exact-args
             # streak: an endpoint that keeps throttling the same call is steered like any identical
-            # failure (refused, rising count), never left to the iteration budget unsteered.
+            # failure (refused, rising count), never left to the iteration budget unsteered. On
+            # platform cron it draws only that steer: the block counts the real failures alone.
             throttled = is_rate_limited(result)
             exact_count = self._exact_failure_counts[signature] = self._exact_failure_counts.get(signature, 0) + 1
+            if not throttled:
+                self._exact_real_failure_counts[signature] = self._exact_real_failure_counts.get(signature, 0) + 1
             failing_sigs = self._same_tool_failure_sigs.setdefault(tool_name, set())
             failing_sigs.add(signature)
             same_count = len(failing_sigs)
@@ -526,6 +539,7 @@ class ToolCallGuardrailController:
             return ToolGuardrailDecision(tool_name=tool_name, count=exact_count, signature=signature)
 
         self._exact_failure_counts.pop(signature, None)
+        self._exact_real_failure_counts.pop(signature, None)
         self._same_tool_failure_sigs.pop(tool_name, None)
         # A successful mutation is progress for every failing signature still counted
         # this turn. Pure loops never mutate between attempts, so the replay detector keeps its teeth.
@@ -601,6 +615,8 @@ class ToolCallGuardrailController:
             self._identical_streak_first_call_id = tool_call_id or ""
         count = self._identical_streak_count
 
+        # A throttled failure draws upstream's steer, never the cron halt (``_identical_steer``).
+        throttled = is_plain_str and failed and is_rate_limited(result)
         notice = kind = None
         steer = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
@@ -610,12 +626,13 @@ class ToolCallGuardrailController:
             # threshold. It stays observational (never refuses the call: an unchanged poll may be
             # legitimate waiting); every further repeat carries the steer with its rising count.
             if count >= self.config.no_progress_block_after:
-                steer = self._identical_steer("identical_call_streak", tool_name, count, signature, ordinal=_ordinal(count))
+                steer = self._identical_steer(
+                    "identical_call_streak", tool_name, count, signature, throttled=throttled, ordinal=_ordinal(count))
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
         # consecutive streak on every alternation, so check the call history for a period-p lap.
         if is_plain_str:
-            self._call_history.append((signature, result_hash, is_stall_guard_repeatable(tool_name)))
+            self._call_history.append((signature, result_hash, is_stall_guard_repeatable(tool_name), throttled))
         else:
             self._call_history.clear()
         if notice is None and is_plain_str:
@@ -624,7 +641,9 @@ class ToolCallGuardrailController:
                 period, laps = cycle
                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
                 if laps >= self.config.no_progress_block_after:
-                    steer = self._identical_steer("identical_cycle", tool_name, laps, signature, period=period)
+                    lap_throttled = any(entry[3] for entry in list(self._call_history)[-period:])
+                    steer = self._identical_steer(
+                        "identical_cycle", tool_name, laps, signature, throttled=lap_throttled, period=period)
 
         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
         # duplicated effect, not progress. The refusing steer itself lives in before_call.
@@ -668,7 +687,7 @@ class ToolCallGuardrailController:
                 laps += 1
             if laps >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
                 tail = [history[len(history) - period + i] for i in range(period)]
-                if all(repeatable for _, _, repeatable in tail):
+                if all(entry[2] for entry in tail):
                     continue
                 # A constant sub-cycle would already have fired at a smaller period.
                 return period, laps

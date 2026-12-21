@@ -763,6 +763,162 @@ def test_the_cron_before_call_halt_ends_the_turn_through_the_agent(case):
     assert result["error"] == decision.message and result["guardrail"]["code"] == _BEFORE_CALL_CASES[case][4]
 
 
+# ── fork: on platform cron a throttled failure draws upstream's steer and never feeds a stop ──
+def _throttled(i=None):
+    """A rate-limited failure; with ``i`` the text differs per call (so no byte-identical streak forms)."""
+    return json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded" + ("" if i is None else f" ({i})")})
+
+
+def _real(i):
+    return json.dumps({"error": f"boom {i}"})
+
+
+def _guarded(platform, config=None):
+    return ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping(config or _LIVE_GUARDRAILS, platform=platform))
+
+
+def _ran(controller, tool, args, result):
+    """The call ran: record it the way the agent loop does (after_call, then observe_call)."""
+    controller.after_call(tool, args, result, failed=True)
+    controller.observe_call(tool, args, result, failed=True)
+
+
+def _drive(controller, tool, args, results):
+    """Offer the calls one by one as the agent loop does; return the decision that refused one (or None) and
+    how many ran. A refused call is not run, so the loop stops at the first refusal."""
+    for n, result in enumerate(results):
+        decision = controller.before_call(tool, args)
+        if not decision.allows_execution:
+            return decision, n
+        _ran(controller, tool, args, result)
+    return None, len(results)
+
+
+@pytest.mark.parametrize("varying", [False, True], ids=["identical results", "results differ"])
+def test_cron_steers_identical_throttled_failures_and_the_turn_continues(varying):
+    controller = _guarded("cron")
+    results = [_throttled(i if varying else None) for i in range(12)]
+    decision, ran = _drive(controller, "mcp_x", _SAME, results)
+    # Upstream's steer at upstream's threshold: the 6th call is refused, not run, with a rising count.
+    assert ran == 5 and (decision.action, decision.code, decision.count) == ("steer", "repeated_exact_failure_steer", 6)
+    assert not decision.should_halt and controller.halt_decision is None
+    assert controller.before_call("mcp_x", _SAME).count == 7 and controller.halt_decision is None
+
+
+@pytest.mark.parametrize("platform", ["telegram", "cli", "api_server", None])
+@pytest.mark.parametrize("varying", [False, True], ids=["identical results", "results differ"])
+def test_other_platforms_steer_throttled_failures_as_before(platform, varying):
+    decision, ran = _drive(_guarded(platform), "mcp_x", _SAME, [_throttled(i if varying else None) for i in range(12)])
+    assert ran == 5 and (decision.action, decision.code, decision.count) == ("steer", "repeated_exact_failure_steer", 6)
+
+
+@pytest.mark.parametrize("order", ["tttrrrr", "rrrrttt", "rtrtrtr", "ttrrrrr"])
+def test_cron_throttled_failures_do_not_bring_the_block_forward(order):
+    # Batched calls all pass before_call before any runs, so the counts can pass the threshold: feed
+    # after_call directly. The block needs 5 real failures; throttled ones only add to the steer's count.
+    reals = order.count("r")
+    controller = _guarded("cron")
+    for i, kind in enumerate(order):
+        _ran(controller, "mcp_x", _SAME, _real(i) if kind == "r" else _throttled(i))
+    decision = controller.before_call("mcp_x", _SAME)
+    if reals >= 5:
+        assert (decision.action, decision.code, decision.count) == ("block", "repeated_exact_failure_block", 5)
+        assert controller.halt_decision is decision
+    else:
+        assert (decision.action, decision.code) == ("steer", "repeated_exact_failure_steer")
+        assert decision.count == len(order) + 1 and controller.halt_decision is None
+
+
+def test_cron_blocks_at_the_sixth_real_failure_call_with_throttled_ones_before_it():
+    controller = _guarded("cron")
+    for i in range(3):
+        _ran(controller, "mcp_x", _SAME, _throttled(i))
+    for i in range(4):
+        _ran(controller, "mcp_x", _SAME, _real(i))
+    assert controller.before_call("mcp_x", _SAME).code == "repeated_exact_failure_steer"  # 7 failures, 4 real
+    _ran(controller, "mcp_x", _SAME, _real(4))  # the 5th real one
+    assert controller.before_call("mcp_x", _SAME).code == "repeated_exact_failure_block"
+
+
+def test_cron_still_blocks_five_real_identical_failures():
+    decision, ran = _drive(_guarded("cron"), "mcp_x", _SAME, [_real(i) for i in range(8)])
+    assert ran == 5 and (decision.action, decision.code, decision.count) == ("block", "repeated_exact_failure_block", 5)
+
+
+def test_cron_a_mutation_restarts_both_counts():
+    controller = _guarded("cron")
+    for i in range(5):
+        _ran(controller, "mcp_x", _SAME, _real(i))
+    controller.after_call("write_file", {"path": "a"}, json.dumps({"bytes_written": 1}), failed=False)
+    assert controller.before_call("mcp_x", _SAME).allows_execution
+    _ran(controller, "mcp_x", _SAME, _throttled())
+    assert controller.before_call("mcp_x", _SAME).allows_execution  # 1 failure since the mutation
+
+
+def _cycle_results(controller, tool_results, laps):
+    """Alternate the (tool, result) pairs lap after lap; return the first steer or halt."""
+    for lap in range(laps):
+        for tool, result in tool_results:
+            steer = controller.observe_call(tool, _SAME, result, failed=True).steer
+            if steer is not None:
+                return steer
+    return None
+
+
+@pytest.mark.parametrize("platform", ["cron", "telegram"])
+def test_a_throttled_cycle_is_steered_never_halted(platform):
+    controller = _guarded(platform)
+    steer = _cycle_results(controller, [("mcp_a", _throttled()), ("mcp_b", _throttled())], 8)
+    assert steer.action == "steer" and steer.code == "identical_cycle_steer" and controller.halt_decision is None
+
+
+def test_a_cycle_with_one_throttled_call_is_steered_on_cron_and_a_real_one_still_halts():
+    controller = _guarded("cron")
+    steer = _cycle_results(controller, [("mcp_a", _throttled()), ("mcp_b", json.dumps({"ok": True}))], 8)
+    assert steer.code == "identical_cycle_steer" and controller.halt_decision is None
+    controller = _guarded("cron")
+    steer = _cycle_results(controller, [("mcp_a", _real(0)), ("mcp_b", _real(1))], 8)
+    assert steer.code == "identical_cycle_halt" and controller.halt_decision is steer
+
+
+def test_cron_streak_of_throttled_results_is_steered_and_a_real_one_still_halts():
+    controller = _guarded("cron")
+    steers = [controller.observe_call("mcp_x", _SAME, _throttled(), failed=True).steer for _ in range(8)]
+    assert [s.action for s in steers[4:]] == ["steer"] * 4 and controller.halt_decision is None
+    controller = _guarded("cron")
+    steers = [controller.observe_call("mcp_x", _SAME, _real(0), failed=True).steer for _ in range(8)]
+    assert steers[4].code == "identical_call_streak_halt" and controller.halt_decision is steers[4]
+
+
+def test_cron_throttled_read_only_calls_never_reach_the_no_progress_block():
+    # A read-only call repeated between other searches, throttled each time: only the exact-failure steer.
+    controller = _guarded("cron")
+    ran = 0
+    for i in range(14):
+        for args in ({"q": "same"}, {"q": f"other{i}"}):
+            decision = controller.before_call("web_search", args)
+            if not decision.allows_execution:
+                assert (decision.action, decision.code) == ("steer", "repeated_exact_failure_steer")
+                assert controller.halt_decision is None
+                assert ran == 10  # the 6th identical call, after 5 identical + 5 others
+                return
+            ran += 1
+            _ran(controller, "web_search", args, _throttled())
+    raise AssertionError("never refused")
+
+
+def test_cron_a_throttled_failure_breaks_the_successful_replay_streak():
+    controller = _guarded("cron")
+    args = {"body": "hi"}
+    for i in range(4):
+        assert controller.before_call("kanban_comment", args).allows_execution
+        controller.after_call("kanban_comment", args, json.dumps({"ok": True, "comment_id": i}), failed=False)
+    assert controller.before_call("kanban_comment", args).allows_execution
+    controller.after_call("kanban_comment", args, _throttled(), failed=True)
+    controller.after_call("kanban_comment", args, json.dumps({"ok": True, "comment_id": 9}), failed=False)
+    assert controller.before_call("kanban_comment", args).allows_execution and controller.halt_decision is None
+
+
 def test_fact_store_streak_still_resets_when_the_facts_change():
     controller = ToolCallGuardrailController(
         ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=3)

@@ -617,6 +617,21 @@ def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():
     assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
 
 
+def test_cron_steers_identical_rate_limited_retries_and_the_turn_continues():
+    """On platform cron a throttled call is not a replay: 10 identical 429s are steered at upstream's threshold
+    (refused from the 6th, rising count) and the turn goes on to the model's answer, never halted."""
+    agent = _make_agent("mcp_gh_search", platform="cron", max_iterations=20)
+    rate_limited = json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded, retry after 1s"})
+
+    out, dispatched, contents = _run_scripted_calls(agent, "mcp_gh_search", [{"q": "x"}] * 10, rate_limited)
+
+    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+    assert out.get("turn_exit_reason") != "guardrail_halt" and not out.get("guardrail")
+    assert dispatched == 5
+    assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
+    assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
+
+
 @pytest.mark.parametrize("tool, calls, results, code, dispatched", [
     # The model repeats a failing call; each error text differs, so only the exact-failure check can stop it.
     ("mcp_gh_search", [{"q": "x"}] * 8, [json.dumps({"error": f"boom {i}"}) for i in range(8)],
