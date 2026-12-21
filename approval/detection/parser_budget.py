@@ -42,10 +42,14 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "remaining")
+    __slots__ = ("memo", "partial", "remaining", "side")
 
     def __init__(self, limit: int) -> None:
         self.remaining = limit
+        # The allowance of the extra readings (:func:`side_scan`; None while they run), kept apart from the main
+        # scan's, and whether they ran out of it.
+        self.side: int | None = limit
+        self.partial = False
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -71,6 +75,47 @@ def parser_budget(command: str):
 
 def active() -> _Budget | None:
     return _active.get()
+
+
+def side_scan(steps):
+    """Run the generator *steps* on the detection call's side allowance, an equal budget of its own, so the
+    extra readings it makes (hardening round 3) can never spend what the main scan needs for the checks it
+    makes anyway. Once the allowance is spent, *steps* stops and the call's scan is marked partial: the
+    hardline scan then counts as incomplete (:func:`partial_scan`), as for a spent main budget."""
+    budget = _active.get()
+    if budget is None or budget.side is None:  # outside a detection call, or inside a side scan already
+        yield from steps
+        return
+    try:
+        while True:
+            main, budget.remaining, budget.side = budget.remaining, budget.side, None
+            try:
+                step = next(steps)
+            except StopIteration:
+                return
+            except ParserBudgetExceeded:
+                budget.partial = True
+                return
+            finally:
+                budget.side, budget.remaining = budget.remaining, main
+            yield step
+    finally:
+        steps.close()
+
+
+@contextlib.contextmanager
+def partial_scan():
+    """Yield a list that holds True after the block when a :func:`side_scan` in it ran out of its allowance."""
+    budget, seen = _active.get(), []
+    if budget is None:
+        yield seen
+        return
+    before, budget.partial = budget.partial, False
+    try:
+        yield seen
+    finally:
+        seen.append(budget.partial)
+        budget.partial = before or budget.partial
 
 
 def charge(units: int) -> None:

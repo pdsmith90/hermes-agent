@@ -39,47 +39,95 @@ _MAX_FLOW_READINGS = 8
 _RESERVED_LEAD_RE = re.compile(r"\s*(?:(?:if|then|elif|else|do|while|until|!)\s+)+")
 # Over-deep code is recorded only when it may hold a listing (a sudo word and a list flag).
 _MAY_LIST_FLAG_RE = re.compile(r"(?<!\S)(?:-n*l[ln]*|--list)(?!\S)")
+# A list flag however quotes or escapes split it (`-"l"`, `-\l`), with a word after it, and the separators that end
+# a command: the extra readings (:func:`_extended`) find no listing where no command holds a sudo word and these.
+_MAY_LIST_FLAG_SPELLED_RE = re.compile(r"-[\\'\"n]*l\S*\s+\S")
+_SEPARATOR_RE = re.compile(r"[;|\n]|(?<![<>])&(?!>)")
 
 
 def executed_sudo_listings(command: str, capped: list[str] | None = None, depth: int = 0):
     """``sudo CMD`` for each sudo listing in *command* whose printed path the shell runs. eval code nested past
     the floor's ``_MAX_EVAL_NESTING`` is recorded in *capped*, as the floor's own walk does, so the caller
-    fails closed."""
-    if "-" not in command or not _MAY_LIST_RE.search(command):
+    fails closed.
+
+    Two passes (review M1, 2026-12-21). The first makes the checks the code made before hardening round 3, on
+    the scan's own budget. The second adds round 3's readings and flows (:func:`_extended`) on an allowance of
+    its own (``parser_budget.side_scan``), so however much it spends, the first pass and the rest of the hardline
+    scan still run in full; when it runs out, the scan counts as incomplete."""
+    from approval.detection.parser_budget import side_scan
+
+    if not _may_list(command):
         return
-    seen = set()
-    for reading in _readings(command, depth):
-        for listed in _executed(reading, capped, depth):
-            if listed not in seen:
-                seen.add(listed)
-                yield listed
+    seen, extra = set(), [] if capped is not None else None
+    for listed in itertools.chain(_executed(command, capped, depth, None),
+                                  side_scan(_extended(command, extra, depth, True, {}, 0))):
+        if listed not in seen:
+            seen.add(listed)
+            yield listed
+    if extra and capped is not None:  # code the second pass found past a limit, each once
+        capped.extend(code for code in dict.fromkeys(extra) if code not in capped)
 
 
-def _readings(command: str, depth: int):
-    """*command*, then the other texts the shell reads it as: its ``\\<newline>`` continuations joined (fix
-    review 6 S2); at the top level, a ``\\$`` / ``\\``` that a ``-c`` string kept read bare, as the shell that
-    runs the string reads it (S3; eval code gets this from :func:`_executed`); and a listing saved to a
-    variable or a file put back where it is read (decision 30)."""
+def _may_list(command: str) -> bool:
+    return "-" in command and _MAY_LIST_RE.search(command) is not None
+
+
+def _may_hold(command: str) -> bool:
+    """Whether a piece of *command* between separators (quoted or not, line continuations joined) holds both a
+    sudo word and a list flag with a word after it, so ``sudo systemctl restart x; ls -l x`` and ``sudo -l |
+    grep NOPASSWD`` cost no extra readings."""
+    if not _may_list(command):
+        return False
+    joined = command.replace("\\\n", "").replace("\\\r\n", "")
+    return any(_MAY_LIST_RE.search(piece) and _MAY_LIST_FLAG_SPELLED_RE.search(piece)
+               for piece in _SEPARATOR_RE.split(joined))
+
+
+def _extended(command: str, capped: list[str] | None, depth: int, follow: bool, visited: dict, hops: int):
+    """Round 3's pass over *command*: each of its readings (:func:`_readings`), read for flows too, and its eval
+    code and the launchers in it read the same way. Flows are followed only where *follow* holds: along the
+    eval code of the text as written, not in eval code that a flow reading rewrote, so the work grows with the
+    eval depth, not as (readings per level) to the power of it (review M1). *visited* maps each
+    ``(text, depth)`` read to whether its flows were followed; *hops* counts the launchers inside eval code."""
+    key = (command, depth)
+    if not _may_hold(command) or (key in visited and (visited[key] or not follow)):
+        return
+    visited[key] = follow
+    for reading, follows in _readings(command, depth, follow):
+        yield from _executed(reading, capped, depth, (visited, follows, hops))
+
+
+def _readings(command: str, depth: int, follow: bool):
+    """``(text, follow)`` for *command* and the other texts the shell reads it as: its ``\\<newline>``
+    continuations joined (fix review 6 S2); at the top level, a ``\\$`` / ``\\``` that a ``-c`` string kept read
+    bare, as the shell that runs the string reads it (S3; eval code gets this from :func:`_executed`); and, with
+    *follow*, a listing saved to a variable or a file put back where it is read (decision 30). Flows are not
+    followed again in the eval code of those last readings."""
     from approval.detection.patterns import _LINE_CONTINUATION_RE, _MAX_EVAL_NESTING
 
-    yield command
+    yield command, follow
     joined = _LINE_CONTINUATION_RE.sub(r"\1", command) if "\\\n" in command or "\\\r\n" in command else command
     if joined != command:
-        yield joined
+        yield joined, follow
     if not depth and (bare := _DQ_ESCAPE_RE.sub(r"\1", joined)) != joined:
-        yield bare
-    evals = _MAX_EVAL_NESTING - depth
-    yield from itertools.islice(itertools.chain(_variable_flows(joined, evals), _file_flows(joined, evals)),
-                                _MAX_FLOW_READINGS)
+        yield bare, follow
+    if follow:
+        evals = _MAX_EVAL_NESTING - depth
+        for flowed in itertools.islice(itertools.chain(_variable_flows(joined, evals), _file_flows(joined, evals)),
+                                       _MAX_FLOW_READINGS):
+            yield flowed, False
 
 
-def _executed(command: str, capped: list[str] | None, depth: int):
+def _executed(command: str, capped: list[str] | None, depth: int, walk: tuple | None):
+    """The listings *command* runs. With *walk* None, the checks made before hardening round 3 (eval code read
+    the same way); with *walk* ``(visited, follow, hops)``, :func:`_extended`'s pass, which adds launchers in
+    eval code and :func:`_flows`."""
     from approval.detection.literal_stdin import _PROCSUB_RE, _pipeline_stages, _reads_stdin_program
     from approval.detection.patterns import (
         _MAX_EVAL_NESTING, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _nested_payloads,
         _shell_segment_tokens,
     )
-    from approval.detection.wrappers import _wrapper_prefix_end, launcher_payloads
+    from approval.detection.wrappers import _MAX_CARRIER_DEPTH, _wrapper_prefix_end, launcher_payloads
 
     evals = _MAX_EVAL_NESTING - depth  # the evals a stage, a substitution or a listing may still unwrap
     # The output is the command: a command word that is one whole `$(…)` / backtick substitution. A listing
@@ -100,13 +148,17 @@ def _executed(command: str, capped: list[str] | None, depth: int):
     # shlex keeps the backslash of a double-quoted `\$` / `` \` `` that bash drops, so eval code is read both ways.
     for payload, payload_depth in _nested_payloads(command, depth, capped):
         if depth or payload_depth > depth:
-            yield from executed_sudo_listings(payload, capped, payload_depth)
-            if payload_depth > depth and (bare := _DQ_ESCAPE_RE.sub(r"\1", payload)) != payload:
-                yield from executed_sudo_listings(bare, capped, payload_depth)
-    # The same holds for su -c, runuser -c, env -S and the other launchers inside eval code (decision 47).
-    if depth:
+            bare = _DQ_ESCAPE_RE.sub(r"\1", payload) if payload_depth > depth else payload
+            for code in dict.fromkeys((payload, bare)):
+                if walk is not None:
+                    yield from _extended(code, capped, payload_depth, walk[1], walk[0], walk[2])
+                elif _may_list(code):
+                    yield from _executed(code, capped, payload_depth, None)
+    # The same holds for su -c, runuser -c, env -S and the other launchers inside eval code (decision 47), up to
+    # as many launchers deep as the carrier walk reads at the top (review S3: each level re-read the rest).
+    if walk is not None and depth and walk[2] < _MAX_CARRIER_DEPTH:
         for payload in launcher_payloads(command):
-            yield from executed_sudo_listings(payload, capped, depth)
+            yield from _extended(payload, capped, depth, walk[1], walk[0], walk[2] + 1)
 
     def argv(segment: str) -> list[str]:
         segment = _unevaled(segment, evals, capped).strip()
@@ -128,7 +180,8 @@ def _executed(command: str, capped: list[str] | None, depth: int):
             head = argv(stage[:match.start()])
             if _reads_stdin_program(head, rcfile=match.group() != "<(") or (bool(head) and head[-1] in ("source", ".")):
                 yield listed
-    yield from _flows(command, evals, capped, 0)
+    if walk is not None:
+        yield from _flows(command, evals, capped, 0)
 
 
 def _flows(code: str, evals: int, capped: list[str] | None, nest: int):

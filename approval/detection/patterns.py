@@ -393,11 +393,13 @@ def detect_hardline_command(command: str) -> tuple:
     """Check hardline patterns (NEVER bypassable, even in YOLO) -> (is_hardline, description). The size
     and real-nesting limits refuse. A scan that runs out of its step budget refuses only when the
     linear :func:`_hardline_fallback` matches a rule; otherwise it returns (False, None) and
-    :func:`detect_dangerous_command` reports it as a finding only a human may approve, once."""
+    :func:`detect_dangerous_command` reports it as a finding only a human may approve, once. A clean scan
+    whose extra sudo-listing readings ran out of their own allowance (``side_scan``) is incomplete the same way."""
     complete = True
     try:
-        with _parser_budget.parser_budget(command):
+        with _parser_budget.parser_budget(command), _parser_budget.partial_scan() as partial:
             verdict = _detect_hardline_command(command)
+        complete = not (partial[0] and verdict[0] is False)
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
     except _parser_budget.ParserBudgetExceeded:
