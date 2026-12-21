@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -527,7 +527,7 @@ _PIPE_SHELLS_RE = rf"(?:{_SHELL_NAMES_RE})"
 # Interpreters that execute a program read from stdin when given no script: no argument but options,
 # or `-` / `/dev/stdin` as the script (anything after it is the program's argv).
 _PIPE_INTERPRETERS_RE = (r"(?:python[23]?(?:\.\d+)?|pypy3?|node|nodejs|deno|bun|perl|ruby|php|julia|"
-                         r"lua(?:jit|\d(?:\.\d)?)?|rscript)")
+                         r"lua(?:jit)?(?:-?\d[\d.]*)?|rscript|(?:tclsh|wish)\d*(?:\.\d+)*|expect|jimsh|(?<![\w.-])r)")
 # Options before the script; -W/-X take a value (`python3 -W ignore`; matching is case-blind, so
 # -x too). -c/-e/-m end them: the program then comes from an argument (the -c/-e rules) or a
 # module, and stdin is only data.
@@ -1208,13 +1208,13 @@ _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern 
     # not a known interpreter family. Same exec-flag treatment as `python -c`.
     ("julia", r"julia(?:\.exe)?"),
     ("bun", r"bun(?:\.exe)?"), ("deno", r"deno(?:\.exe)?"),
-))
+)) + EXTRA_INTERPRETER_NAME_RES  # fork (2026-12-20): lua, tcl, R
 _INTERPRETER_EXEC_FLAGS = {
     "python": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "perl": {"-e", "--eval"}, "ruby": {"-e"},
     "php": {"-r"}, "powershell": {"-command", "-c", "-file", "-f"},
     "julia": {"-e", "-E", "--eval", "--print"},
     "bun": {"-e", "--eval"}, "deno": {"eval", "-e", "--eval"},
-}
+} | EXTRA_INTERPRETER_EXEC_FLAGS
 _INTERPRETER_WITH_ARG = {
     "python": {"-W", "-X", "--check-hash-based-pycs"},
     "node": {"-C", "--conditions", "--cpu-prof-dir", "--diagnostic-dir", "--icu-data-dir", "--import", "--loader",
@@ -1233,7 +1233,7 @@ _INTERPRETER_WITH_ARG = {
     # may precede it and take a separate value is `-L/--log-level <level>` (`--env-file[=v]`
     # binds with `=`; the `--unstable-*` and `--ext` flags belong after `eval`).
     "bun": {"--config", "--cwd", "--env-file", "--preload", "--require"}, "deno": {"-L", "--log-level"},
-}
+} | EXTRA_INTERPRETER_WITH_ARG
 _READ_TOOL_EXEC_FLAGS = {
     "sort": {"--compress-program"}, "rg": {"--pre", "--hostname-bin"}, "ag": {"--pager"},
     "man": {"--pager", "--html", "-P", "-H"},

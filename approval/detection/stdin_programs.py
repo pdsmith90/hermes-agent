@@ -12,7 +12,8 @@ does not reach:
   text is the program, as for ``| bash``; with ``-I``/``-i``, a command string holding the replace string is
   the same. An interpreter's ``-c``/``-e`` with no code, likewise;
 * an interpreter whose ``-c``/``-e`` code reads its own stdin and evaluates it
-  (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``;
+  (``python3 -c 'exec(sys.stdin.read())'``): the pipe's text is the program, as for ``| python3``. Lua, Tcl
+  (tclsh, wish, expect) and R join the families ``patterns._interpreter_family`` knows (``EXTRA_INTERPRETER_*``);
 * ``fish --command CMD`` / ``--command=CMD`` / ``nu --commands CMD``: the shell's long spelling of ``-c`` (see
   :func:`long_command_option`, which ``patterns._bash_exec_payload`` asks first);
 * ``xargs -a <(curl …) bash -c`` (``--arg-file``): the process substitution is xargs's input file, so the
@@ -37,6 +38,18 @@ _FD_PROCSUB_RE = re.compile(r"(?<![\w&>])([1-9])<\s*<\(")
 _SOURCE_WORDS = frozenset({"source", "."})
 _FIND_WORDS = frozenset({"find"})
 
+# Interpreter families `patterns._interpreter_family` did not know (hardening round 2, 2026-12-20), merged into its
+# tables: the name (matched lower-cased, whole), the code flags, and the options that take a separate value word.
+# lua: `-l mod`, `-j cmd` (LuaJIT); tclsh and wish run a script or their stdin and have no code flag, expect's -c
+# runs Tcl; Rscript and R run `-e EXPR` (R's `-f FILE`, `-d`, `-g` take a value).
+EXTRA_INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (
+    ("lua", r"lua(?:jit)?(?:-?\d[\d.]*(?:-[a-z0-9]+)*)?(?:\.exe)?"),
+    ("tcl", r"(?:tclsh|wish)\d*(?:\.\d+)*(?:\.exe)?|expect(?:\.exe)?|jimsh(?:\.exe)?"),
+    ("r", r"rscript(?:\.exe)?|r(?:\.exe)?"),
+))
+EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": {"-c"}, "r": {"-e"}}
+EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": {"-f"}, "r": {"-f", "-d", "-g"}}
+
 # Per interpreter family: code that evaluates a string, and code that reads the program's stdin. Both
 # must appear in the -c/-e code. `json.load(sys.stdin)` evaluates nothing; `exec(sys.stdin.read())` does.
 _EVALUATES = {
@@ -48,6 +61,9 @@ _EVALUATES = {
     "deno": r"\beval\s*\(|\bFunction\s*\(",
     "php": r"\b(?:eval|assert|create_function)\s*\(",
     "julia": r"\b(?:include_string|eval)\s*\(|\bMeta\.parse\b",
+    "lua": r"\b(?:load|loadstring|dofile|loadfile)\b",
+    "r": r"\b(?:eval|evalq|parse|source|sys\.source|system2?)\s*\(",
+    "tcl": r"\b(?:eval|source|uplevel|subst)\b",
 }
 _READS_STDIN = {
     "python": r"\bstdin\b|\binput\s*\(|/dev/stdin|/dev/fd/0|\bopen\s*\(\s*0\s*[,)]|\bfileinput\b",
@@ -58,6 +74,10 @@ _READS_STDIN = {
     "deno": r"\bDeno\.stdin\b|\breadFileSync\s*\(\s*(?:0\b|['\"`]/dev/stdin)",
     "php": r"php://stdin|\bSTDIN\b|/dev/stdin",
     "julia": r"\bstdin\b|\bSTDIN\b|/dev/stdin",
+    # A bare `dofile()` / `loadfile()` reads stdin; `io.read`, `io.lines()` and `io.stdin` read it as data.
+    "lua": r"\bio\.(?:read|lines|stdin|input)\b|/dev/stdin|\b(?:dofile|loadfile)\s*\(\s*\)",
+    "r": r"\bstdin\b|/dev/stdin|\breadline\b|\breadLines\s*\(\s*\)|\bscan\s*\(\s*(?:file\s*=\s*)?[\"']?\s*\)",
+    "tcl": r"\bstdin\b|/dev/stdin",
 }
 
 
