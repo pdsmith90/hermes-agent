@@ -649,6 +649,41 @@ def test_cron_ends_the_turn_on_a_call_that_keeps_being_throttled(varying, dispat
         assert "attempt 7 of the exact same mcp_gh_search call" in contents[6]
 
 
+@pytest.mark.parametrize("platform", ["cron", "telegram"])
+def test_a_tolerant_tool_throttled_once_then_failing_for_real_is_blocked_on_cron(platform):
+    """A failure-tolerant tool (web_extract) retried with identical args: one 429, then real errors whose
+    text varies. On cron the throttled failure does not count toward the exact-failure block, so the 6th
+    call runs and the 7th is refused with the block, as on pds; same_tool_failure_halt never stops this
+    tool. Every other platform refuses the 6th with the steer and the model answers."""
+    agent = _make_agent("web_extract", platform=platform, max_iterations=20)
+    results = [json.dumps({"success": False, "error": "HTTP 429 Too Many Requests", "retry_after": 7})] + [
+        json.dumps({"success": False, "error": f"page fetch failed: boom {i}"}) for i in range(9)]
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[
+            _mock_tool_call("web_extract", json.dumps({"urls": ["https://example.com/a"]}), f"c{i}")])
+        for i in range(10)
+    ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
+    with (
+        patch("tools.calls.handle_function_call", side_effect=results) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        out = agent.run_conversation("go")
+    contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
+    dispatched = dispatch.call_count
+    if platform == "cron":
+        assert dispatched == 6
+        assert out["turn_exit_reason"] == "guardrail_halt" and out["final_response"] != "MODEL-ANSWERED"
+        assert out["guardrail"]["code"] == "repeated_exact_failure_block" and out["guardrail"]["count"] == 5
+        assert len(contents) == 7
+    else:
+        assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+        assert dispatched == 5
+        assert "attempt 6 of the exact same web_extract call" in contents[5]
+        assert "attempt 10 of the exact same web_extract call" in contents[9]
+
+
 @pytest.mark.parametrize("tool, calls, results, code, dispatched", [
     # The model repeats a failing call; each error text differs, so only the exact-failure check can stop it.
     ("mcp_gh_search", [{"q": "x"}] * 8, [json.dumps({"error": f"boom {i}"}) for i in range(8)],

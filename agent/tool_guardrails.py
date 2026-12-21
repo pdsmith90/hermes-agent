@@ -9,9 +9,11 @@ threshold the decision is a ``steer`` that tells the model, inside the tool resu
 times it made the call and that it must change approach or answer. The iteration budget is the
 backstop for a model that ignores it (#96247). On platform cron (``identical_halt_enabled``)
 the turn's first such decision, including the before-call refusals, stops the turn instead. There the
-exact-failure block counts only the failures that were not throttled (rate-limited): a throttled repeat
-draws the steer, and it counts toward the per-tool ``same_tool_failure_halt``, so a call that keeps being
-throttled stops the turn at that threshold, as on the old fork.
+exact-failure block counts only the failures that were not throttled (rate-limited). An identical retry
+runs until its real failures or its throttled ones reach the block threshold; real ones then get the
+block, throttled ones the steer, and throttled repeats count toward the per-tool
+``same_tool_failure_halt``, so a call that keeps being throttled stops the turn at that threshold, as
+on the old fork.
 """
 
 from __future__ import annotations
@@ -453,15 +455,16 @@ class ToolCallGuardrailController:
         # A mutation since this call last failed makes the retry a new experiment.
         progressed = self._progress_since_failure.get(signature)
         exact_count = 0 if progressed else self._exact_failure_counts.get(signature, 0)
-        if exact_count >= self.config.exact_failure_block_after:
+        real_count = 0 if progressed else self._exact_real_failure_counts.get(signature, 0)
+        if self._refuses_exact_retry(exact_count, real_count):
             # On platform cron the block counts only the calls that failed for real: a throttled call
             # retried after its cooldown is not a replay. Throttled repeats still draw the steer below.
-            real_count = 0 if progressed else self._exact_real_failure_counts.get(signature, 0)
             if real_count >= self.config.exact_failure_block_after and self._halts_identical():
                 return self._decide("block", "repeated_exact_failure_block", tool_name, real_count, signature)
             self._exact_failure_counts[signature] = exact_count + 1
             if self.config.identical_halt_enabled and real_count < self.config.exact_failure_block_after:
-                # Platform cron: the streak holds a throttled failure, so the refused retry is a throttled repeat.
+                # Platform cron: the streak's throttled failures reached the threshold, so the refused
+                # retry counts as a throttled repeat.
                 repeats = self._same_tool_throttled_repeats.get(tool_name, 0) + 1
                 self._same_tool_throttled_repeats[tool_name] = repeats
                 same_count = len(self._same_tool_failure_sigs.get(tool_name, ())) + repeats
@@ -477,6 +480,21 @@ class ToolCallGuardrailController:
             return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
         # Loop caps apply regardless of hard_stop_enabled.
         return self._check_loop_cap(tool_name, args, signature) or allow
+
+    def _refuses_exact_retry(self, exact_count: int, real_count: int) -> bool:
+        """Whether an identical retry of a failing call is refused before it runs.
+
+        Off platform cron: once its streak of failures reaches ``exact_failure_block_after``. On
+        platform cron, once its real failures, or its throttled ones (with the retries refused for
+        them), reach it; until then the retry runs, as on the old fork, so a throttled failure in the
+        streak never keeps the real ones from reaching the block.
+        """
+        block_after = self.config.exact_failure_block_after
+        if exact_count < block_after:
+            return False
+        if not self.config.identical_halt_enabled:
+            return True
+        return real_count >= block_after or exact_count - real_count >= block_after
 
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)

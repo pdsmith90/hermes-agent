@@ -838,18 +838,42 @@ def test_cron_never_halts_a_failure_tolerant_tool_for_throttling(varying):
         assert controller.halt_decision.code == "identical_call_streak_halt"
 
 
-def test_cron_real_identical_repeats_add_nothing_to_the_tool_count():
-    # Real and throttled failures alternating: only the throttled repeats count (merge design, #96247), so the
-    # tool halt lands at the 10th call, not the 8th; the block never lands (fewer than 5 real failures).
+@pytest.mark.parametrize("first, stop", [
+    ("real", (10, "repeated_exact_failure_block", 5)), ("throttled", (12, "same_tool_failure_halt", 8))])
+def test_cron_real_identical_repeats_add_nothing_to_the_tool_count(first, stop):
+    # Real and throttled failures alternating: each retry runs until 5 of one kind have failed. Starting
+    # real, the 5th real failure is the 9th call and the 10th gets the block; starting throttled, the 5th
+    # throttled one comes first, and only the throttled repeats count toward the tool halt (merge design,
+    # #96247), so it lands at the 12th call, not the 8th.
     controller = _guarded("cron")
-    results = [_real(i) if i % 2 == 0 else _throttled(i) for i in range(20)]
+    kinds = [_real, _throttled] if first == "real" else [_throttled, _real]
+    results = [kinds[i % 2](i) for i in range(20)]
     for n, result in enumerate(results, start=1):
         decision = controller.before_call("web_search", _SAME)
         if decision.should_halt:
             break
         if decision.allows_execution:
             _ran(controller, "web_search", _SAME, result)
-    assert (n, decision.code, decision.count) == (10, "same_tool_failure_halt", 8)
+    assert (n, decision.code, decision.count) == stop
+
+
+@pytest.mark.parametrize("tool, kinds", [
+    ("web_extract", "t" + "r" * 9),
+    ("web_extract", "rrrrt" + "r" * 5),
+    ("browser_navigate", "t" + "r" * 9),
+    ("web_search", "t" + "r" * 9),
+    ("read_file", "t" + "r" * 9),
+], ids=["web_extract t then real", "web_extract r x4, t, then real", "browser_navigate t then real",
+        "web_search t then real", "read_file t then real"])
+def test_cron_blocks_a_mixed_identical_loop_at_the_seventh_call(tool, kinds):
+    # One throttled failure among the first five: the 6th call still runs (4 or 5 real failures, 1
+    # throttled), its real failure is the 5th, and the 7th is refused with the block, as on pds. For a
+    # failure-tolerant tool this is the only stop, since same_tool_failure_halt never applies to it.
+    controller = _guarded("cron")
+    results = [_real(i) if k == "r" else _throttled(i) for i, k in enumerate(kinds)]
+    decision, ran = _drive(controller, tool, _SAME, results)
+    assert ran == 6 and (decision.action, decision.code, decision.count) == ("block", "repeated_exact_failure_block", 5)
+    assert controller.halt_decision is decision
 
 
 @pytest.mark.parametrize("platform", ["telegram", "cli", "api_server", None])
@@ -871,11 +895,12 @@ def test_other_platforms_steer_throttled_failures_as_before(platform, varying):
     assert ran == 5 and (decision.action, decision.code, decision.count) == ("steer", "repeated_exact_failure_steer", 6)
 
 
-@pytest.mark.parametrize("order", ["tttrrrr", "rrrrttt", "rtrtrtr", "ttrrrrr"])
+@pytest.mark.parametrize("order", ["tttrrrr", "rrrrttt", "rtrtrtr", "ttrrrrr", "tttttrr", "rrtttttr"])
 def test_cron_throttled_failures_do_not_bring_the_block_forward(order):
     # Batched calls all pass before_call before any runs, so the counts can pass the threshold: feed
-    # after_call directly. The block needs 5 real failures; throttled ones only add to the steer's count.
-    reals = order.count("r")
+    # after_call directly. The block needs 5 real failures; throttled ones never add to it. The retry is
+    # refused with the steer once 5 throttled ones have failed, and runs while neither kind has reached 5.
+    reals, throttled = order.count("r"), order.count("t")
     controller = _guarded("cron")
     for i, kind in enumerate(order):
         _ran(controller, "mcp_x", _SAME, _real(i) if kind == "r" else _throttled(i))
@@ -883,9 +908,11 @@ def test_cron_throttled_failures_do_not_bring_the_block_forward(order):
     if reals >= 5:
         assert (decision.action, decision.code, decision.count) == ("block", "repeated_exact_failure_block", 5)
         assert controller.halt_decision is decision
-    else:
+    elif throttled >= 5:
         assert (decision.action, decision.code) == ("steer", "repeated_exact_failure_steer")
         assert decision.count == len(order) + 1 and controller.halt_decision is None
+    else:
+        assert decision.allows_execution and controller.halt_decision is None
 
 
 def test_cron_blocks_at_the_sixth_real_failure_call_with_throttled_ones_before_it():
@@ -894,7 +921,7 @@ def test_cron_blocks_at_the_sixth_real_failure_call_with_throttled_ones_before_i
         _ran(controller, "mcp_x", _SAME, _throttled(i))
     for i in range(4):
         _ran(controller, "mcp_x", _SAME, _real(i))
-    assert controller.before_call("mcp_x", _SAME).code == "repeated_exact_failure_steer"  # 7 failures, 4 real
+    assert controller.before_call("mcp_x", _SAME).allows_execution  # 7 failures: 4 real, 3 throttled
     _ran(controller, "mcp_x", _SAME, _real(4))  # the 5th real one
     assert controller.before_call("mcp_x", _SAME).code == "repeated_exact_failure_block"
 
