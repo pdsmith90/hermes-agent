@@ -126,3 +126,61 @@ def test_the_listing_scan_records_eval_code_past_the_limit_for_the_caller():
 @pytest.mark.parametrize("depth", [5, 8])
 def test_the_gate_refuses_a_listing_under_five_to_eight_evals_without_asking(monkeypatch, platform_env, depth):
     test_the_gate_refuses_an_executed_listing_without_asking(monkeypatch, platform_env, _eval_nested(depth, False))
+
+
+# Fix review 5 S1: eval as the pipe's stage, as the program reading the output, as the substitution body,
+# around a pipe or a process substitution in eval code, and a `sh -c` string inside eval code.
+_EXECUTED_THROUGH_EVAL = [
+    "eval sudo -l reboot | sh",
+    "sudo -l reboot | eval sh",
+    "sudo -l reboot | eval 'bash -s'",
+    "$(eval sudo -l reboot)",
+    "sh < <(eval sudo -l reboot)",
+    "eval sh < <(sudo -l reboot)",
+    "eval \"sh -c '\\$(sudo -l reboot)'\"",
+    "eval 'sh -c '\"'\"'sudo -l reboot | sh'\"'\"''",
+]
+_DATA_THROUGH_EVAL = [
+    "eval sudo -l reboot",
+    "eval 'sudo -l reboot'",
+    "eval sudo --list",
+    "$(eval sudo -l ls)",
+    "eval sudo -l ls | sh",
+    "eval sudo -l reboot | tee log",
+    "echo $(eval sudo -l reboot)",
+]
+
+
+@pytest.mark.parametrize("command", _EXECUTED_THROUGH_EVAL)
+def test_a_listing_whose_output_runs_through_eval_is_the_listed_command(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot"), command
+
+
+@pytest.mark.parametrize("command", _DATA_THROUGH_EVAL)
+def test_a_listing_behind_eval_whose_output_is_data_stays_allowed(command):
+    assert detect_hardline_command(command) == (False, None), command
+
+
+@pytest.mark.parametrize("code", ["sudo -l reboot | sh", "bash < <(sudo -l reboot)"])
+@pytest.mark.parametrize("depth", [2, 3, 4, 5, 8])
+def test_a_pipe_or_procsub_around_nested_eval_is_read_as_deep_as_the_floor(depth, code):
+    assert detect_hardline_command("eval " * depth + f"'{code}'") == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("code", ["sudo -l reboot | sh", "bash < <(sudo -l reboot)"])
+def test_a_pipe_or_procsub_past_the_floors_eval_limit_fails_closed(code):
+    command = "eval " * (_MAX_EVAL_NESTING + 1) + f"'{code}'"
+    assert detect_hardline_command(command) == (True, _PARSER_LIMIT_DESCRIPTION)
+
+
+@pytest.mark.parametrize("platform_env", [
+    {"HERMES_CRON_SESSION": "1"},
+    {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"},
+], ids=["cron", "gateway"])
+@pytest.mark.parametrize("command", [
+    *_EXECUTED_THROUGH_EVAL,
+    "eval eval 'sudo -l reboot | sh'",
+    "eval eval eval eval eval eval eval eval 'bash < <(sudo -l reboot)'",
+])
+def test_the_gate_refuses_a_listing_run_through_eval_without_asking(monkeypatch, platform_env, command):
+    test_the_gate_refuses_an_executed_listing_without_asking(monkeypatch, platform_env, command)
