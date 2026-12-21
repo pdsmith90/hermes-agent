@@ -61,10 +61,26 @@ _LAUNCHER_STR_OPERAND = {
     # moreutils' chronic, firejail (its options attach with `=`) and the personality launchers take none.
     "chronic": set(), "firejail": set(), "linux32": set(), "linux64": set(), "setarch": set(), "taskset": set(),
 }
+# bubblewrap's options take one, two (`--bind SRC DEST`, `--setenv VAR VALUE`) or three (`--overlay`) value words,
+# from `bwrap --help`; it parses them in order and runs the first word that is no option.
+_BWRAP_VALUE_COUNT = {
+    1: ("--args", "--argv0", "--userns", "--userns2", "--pidns", "--uid", "--gid", "--hostname", "--chdir",
+        "--unsetenv", "--lock-file", "--sync-fd", "--remount-ro", "--exec-label", "--file-label", "--proc", "--dev",
+        "--tmpfs", "--mqueue", "--dir", "--seccomp", "--add-seccomp-fd", "--block-fd", "--userns-block-fd",
+        "--info-fd", "--json-status-fd", "--cap-add", "--cap-drop", "--perms", "--size", "--overlay-src",
+        "--tmp-overlay", "--ro-overlay"),
+    2: ("--setenv", "--bind", "--bind-try", "--dev-bind", "--dev-bind-try", "--ro-bind", "--ro-bind-try",
+        "--bind-fd", "--ro-bind-fd", "--file", "--bind-data", "--ro-bind-data", "--symlink", "--chmod"),
+    3: ("--overlay",),
+}
+# Value words an option takes after its first one, per launcher (the first is read like any valued option).
+_LAUNCHER_EXTRA_VALUES = {"bwrap": {option: count - 1 for count, options in _BWRAP_VALUE_COUNT.items()
+                                    for option in options if count > 1}}
+_LAUNCHER_STR_OPERAND["bwrap"] = {option for options in _BWRAP_VALUE_COUNT.values() for option in options}
 _LAUNCHER_QUERY_OPTIONS = {
     "taskset": {"-p", "--pid"}, "chrt": {"-p", "--pid", "-m", "--max"}, "setarch": {"--list", "--show"},
     "setpriv": {"-d", "--dump", "--list-caps"}, "systemd-inhibit": {"--list"},
-    "run0": {"-K", "--remove-timestamp", "-v", "--validate"},
+    "run0": {"-K", "--remove-timestamp", "-v", "--validate"}, "bwrap": {"-h", "--help", "--version"},
 }
 
 # Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first,
@@ -287,6 +303,8 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
                 if kind == "num" and not _WRAPPER_NUMBER_RE.fullmatch(value):
                     return start  # invalid operand: the wrapper errors here
                 pos = vwe
+                for _ in range(_LAUNCHER_EXTRA_VALUES.get(base, {}).get(oword, 0)):
+                    pos = _read_shell_word(command, _skip_redirects(command, pos))[1]
                 continue
             if base == "env" and _ENV_ASSIGNMENT_RE.fullmatch(oword):
                 pos = owe
