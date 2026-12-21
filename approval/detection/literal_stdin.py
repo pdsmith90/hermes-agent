@@ -94,17 +94,27 @@ def literal_stdin_programs(command: str):
             index = tokens.index("<<<") + 1
             if index < len(tokens):
                 yield tokens[index]
+        closing = _closing_parens(stage) if "(" in stage else {}
         for match in _PROCSUB_RE.finditer(stage):
-            body = stage[match.end():]
-            depth, end = 1, 0
-            for end, char in enumerate(body):
-                depth += (char == "(") - (char == ")")
-                if depth == 0:
-                    break
+            # The prefix is tokenized only for a closed body that prints: once per `<(` was quadratic.
+            end = closing.get(match.end() - 1)
+            if end is None or not (text := _printed(argv(stage[match.end():end]))):
+                continue
             head = argv(stage[:match.start()])
-            runs = _reads_stdin_program(head) or (bool(head) and head[-1] in ("source", "."))
-            if runs and depth == 0 and (text := _printed(argv(body[:end]))):
+            if _reads_stdin_program(head) or (bool(head) and head[-1] in ("source", ".")):
                 yield text
+
+
+def _closing_parens(text: str) -> dict[int, int]:
+    """Offset of each `(` in *text* -> offset of the `)` that brings its depth back to zero, in one pass."""
+    opened: list[int] = []
+    closing: dict[int, int] = {}
+    for index, char in enumerate(text):
+        if char == "(":
+            opened.append(index)
+        elif char == ")" and opened:
+            closing[opened.pop()] = index
+    return closing
 
 
 def _pipeline_stages(command: str) -> list[str | None]:
