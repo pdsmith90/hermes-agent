@@ -202,6 +202,27 @@ def test_a_bare_r_after_a_pipe_is_data(command, monkeypatch):
     assert _verdict(command, monkeypatch, _GATEWAY) == "allow", command
 
 
+@pytest.mark.parametrize("command", [
+    f"grep R <({_FETCH})", f"diff r <({_FETCH})", f"tee r < <({_FETCH})", f"grep -n r <({_FETCH})", f"cat r <({_FETCH})",
+    f"echo R <({_FETCH})", f"sort r <({_FETCH})", f"echo x | grep R <({_FETCH})", f"awk r < <({_FETCH})",
+])
+def test_a_bare_r_that_is_not_the_command_is_data_for_a_process_substitution(command, monkeypatch):
+    assert not detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "allow", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "allow", command
+
+
+@pytest.mark.parametrize("command", [
+    f"R <({_FETCH})", f"r <({_FETCH})", f"R --vanilla < <({_FETCH})", f"sudo R <({_FETCH})", f"env X=1 R <({_FETCH})",
+    f"timeout 5 R <({_FETCH})", f"ssh host R <({_FETCH})", f"(R <({_FETCH}))", f"x; R <({_FETCH})",
+    f"true && r <({_FETCH})", f"x | R <({_FETCH})", f"if true; then R <({_FETCH}); fi",
+])
+def test_a_bare_r_at_a_command_position_still_runs_a_process_substitution(command, monkeypatch):
+    assert detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "block", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "block", command
+
+
 @pytest.mark.parametrize("command", [f"{_FETCH} | Rscript -", f"{_FETCH} | Rscript", f"{_FETCH} | rscript /dev/stdin",
                                      f"{_FETCH} | sudo Rscript -", f"R -f <({_FETCH})"])
 def test_rscript_keeps_its_pipe_rules(command, monkeypatch):

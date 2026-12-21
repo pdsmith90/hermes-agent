@@ -765,7 +765,7 @@ DANGEROUS_PATTERNS = [
     (rf'(?<![\w.-])(?:{_SHELL_NAMES_RE})(?:(?:\s+(?:[-+]o\s+\w+|-[^\s<>|;&()]*|{STDIN_SCRIPT_PATH}))*\s+0?<\s*<|(?:\s+(?:[-+]o\s+\w+|-(?!-)[^\s<>|;&()sc]*|--[\w-]*))*\s+<)\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),  # fork: stdin, or the script (not after -s/-c)
     # Fork: an interpreter handed the remote text as its script file (`python3 <(curl …)`,
     # `node - < <(wget …)`) — the shell rule above only knew shells (2026-10-23 review).
-    (rf'\b(?:{_PIPE_INTERPRETERS_RE}|{BARE_R_INTERPRETER}){_PIPE_INTERP_OPTS}(?:\s+{STDIN_SCRIPT_PATH})?\s+0?<?\s*<\s*{PROCSUB_FETCH}',
+    (rf'(?:\b{_PIPE_INTERPRETERS_RE}|{_CMD_START}{BARE_R_INTERPRETER}){_PIPE_INTERP_OPTS}(?:\s+{STDIN_SCRIPT_PATH})?\s+0?<?\s*<\s*{PROCSUB_FETCH}',
      "execute remote script via process substitution"),
     (_CMDPOS + rf'(?:source|\.)\s+<\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),
     # Fork: the same wherever it stands, as the fork's rule had it before the merge took the command-position
