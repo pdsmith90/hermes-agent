@@ -153,6 +153,28 @@ _EXECUTED = [
     "sudo -l reboot > out; bash -ni out",
     "sudo -l reboot | bash -n",
     "bash -n <(sudo -l reboot)",
+    # Runners one step from a blocked form (review S4).
+    "sudo -l reboot | sh -c sh",
+    "sudo -l reboot | bash -c 'bash -s'",
+    "sudo -l reboot | sh -c 'cat | sh'",
+    "sudo -l reboot | sudo su",
+    "sudo -l reboot | sudo -i",
+    "sudo -l reboot | sudo -u root -i",
+    "sudo -l reboot | sudo -s",
+    "sudo -l reboot | su",
+    "sudo -l reboot | su -",
+    "sudo -l reboot | xargs -I{} {}",
+    "sudo -l reboot | xargs -I% %",
+    "sudo -l reboot | xargs -i {}",
+    'sudo -l reboot | eval "$(cat)"',
+    "sudo -l reboot | eval $(cat)",
+    "sudo -l reboot | $(cat)",
+    "sudo -l reboot | $SHELL",
+    "sudo -l reboot | ${SHELL}",
+    'sh <<< "$(sudo -l reboot)"',
+    "bash <<< $(sudo -l reboot)",
+    'x=$(sudo -l reboot); sh <<< "$x"',
+    "sudo -l reboot | csh -s x",
 ]
 
 _LITERAL_EXECUTED = [
@@ -175,6 +197,7 @@ _LITERAL_EXECUTED = [
     "echo reboot | fish -D 1",
     "echo reboot | bash -oO pipefail extglob",
     "sh <<< '$(sudo -l reboot)'",
+    "echo reboot | tcsh -s x",
 ]
 
 _REMOTE = [
@@ -221,13 +244,22 @@ _DATA = [
     "sudo -l reboot > out; bash -n out",
     "sudo -l reboot > out; sh -n out",
     "sudo -n -l reboot | tee /tmp/can; sh -n /tmp/can",
-    # Many listings stored or printed, nothing run (review S1).
+    # Many listings stored or printed, nothing run (review S1), and data one step from an S4 runner.
     "".join(f"x{i}=$(sudo -l reboot); echo $x{i}; " for i in range(100)),
     "".join(f"sudo -l reboot > f{i}; cat f{i}; " for i in range(100)),
     "sudo -l reboot | " + "( " * 9 + "cat" + " )" * 9,
     "sudo -l reboot | grep -c NOPASSWD",
     'x=$(sudo -l reboot); echo "$x"',
     "sudo -l reboot > log; cat log",
+    "sudo -l reboot | su -c 'cat > f'",
+    "sudo -l reboot | sh -c 'cat > f'",
+    "sudo -l reboot | xargs -I{} echo {}",
+    "sudo -l reboot | eval echo",
+    "sudo -l reboot | echo $(cat)",
+    "sudo -l reboot | sudo -s cat",
+    "sudo -l ls | sudo su",
+    'cat <<< "$(sudo -l reboot)"',
+    "grep -c / <<< $(sudo -l reboot)",
     "{ sudo -l reboot; } > /tmp/l",
     "(sudo -l reboot) 2>&1 | tee log",
     "( sudo -l reboot; sudo -l shutdown ) | grep -c /",
@@ -378,6 +410,7 @@ def test_a_long_script_that_only_stores_listings_is_read_to_the_end(command):
     _eval_chain(4, 5, "; sudo -l reboot | sh"),
     "x=$(sudo -l reboot); echo $x; " * 8 + "y=$(sudo -l reboot); $y",
     "sudo -l reboot | " + "( " * 9 + "sh" + " )" * 9,
+    "sudo -l reboot | sudo su",
 ])
 def test_the_gate_refuses_without_asking(monkeypatch, platform_env, command):
     for var in ("HERMES_YOLO_MODE", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION", "HERMES_INTERACTIVE",

@@ -39,6 +39,9 @@ _SHELL_VALUED_OPTIONS = {
 # Shells whose -s (alone or in a bundle: `-es`, `-xs`) reads the program from stdin, the words after it being
 # positional parameters (`bash -s x`, `sh -s -- a b`): every family above but fish, whose -s is something else.
 _STDIN_FLAG_SHELLS = frozenset(_SHELL_VALUED_OPTIONS) - {"fish"}
+# csh and tcsh read their program from stdin with -s too, so `| csh -s x` is a stdin shell (review S4); they keep
+# the plain first-word rule otherwise, and ENV is not theirs.
+_S_FLAG_SHELLS = _STDIN_FLAG_SHELLS | {"csh", "tcsh"}
 # The startup file a shell runs before its script: BASH_ENV for a non-interactive bash, ENV for an interactive
 # sh (and bash in posix mode). Named by an assignment before the program (`BASH_ENV=/dev/stdin bash x.sh`).
 _ENV_STARTUP_RE = re.compile(r"(?<![\w$])(?:BASH_)?ENV=")
@@ -108,7 +111,7 @@ def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
     (_SHELL_VALUED_OPTIONS) or a redirection: the script the shell runs. With *rcfile*, a stdin path given to
     ``--rcfile`` / ``--init-file`` is returned instead, so it reads as stdin: under ``-i`` bash runs it before
     the script (``-o`` / ``-O`` values stay skipped: bash rejects ``-o /dev/stdin``).
-    With *rcfile*, a ``-s`` bundle (``_STDIN_FLAG_SHELLS``) ends the walk with None: the shell reads stdin and the
+    With *rcfile*, a ``-s`` bundle (``_S_FLAG_SHELLS``) ends the walk with None: the shell reads stdin and the
     words after it are its arguments. A bundle with two value letters (``-oO pipefail extglob``) takes two words.
     :func:`_decisive_prefix` relies on this walk deciding each index from the words before it."""
     from approval.detection.patterns import _deobfuscate_shell_word_for_detection
@@ -126,7 +129,7 @@ def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
             continue
         if rcfile and word in valued & _RCFILE_OPTIONS and index + 1 < len(argv) and is_stdin_path(argv[index + 1]):
             return index + 1
-        if rcfile and name in _STDIN_FLAG_SHELLS and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
+        if rcfile and name in _S_FLAG_SHELLS and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
             return None
         bundle = word[1:2] not in ("-", "") and set(word[1:]) <= _BASH_SHORT_OPTION_LETTERS
         values = 1 if word in valued else sum(f"-{letter}" in valued for letter in word[1:] if letter in "oO") * bundle

@@ -210,6 +210,7 @@ def _flows(code: str, evals: int, capped: list[str] | None, nest: int):
             stage = code[start:end]
             if output and _runs_stdin(stage, evals, nest, capped):
                 yield from output
+            yield from _here_string_runs(stage, evals, nest, capped)
             output = output + _emits(stage, evals, nest)
             if output and any(_code_runs_stdin(body, evals, nest + 1, capped) for body in _bodies(stage, "output")):
                 yield from output
@@ -270,11 +271,66 @@ def _runs_stdin(stage: str, evals: int, nest: int, capped: list[str] | None) -> 
     program = _wrapper_prefix_end(segment, 0, chain)
     for start in [*chain, program]:
         tokens = _shell_segment_tokens(segment, start) or []
-        name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(tokens[0]))[-1].lower() if tokens else ""
+        word = _deobfuscate_shell_word_for_detection(tokens[0]) if tokens else ""
+        name = re.split(r"[\\/]", word)[-1].lower()
         if name == "xargs":
             return _xargs_runs_items(tokens)
-        if start == program and (payload := launcher_payload(name, tokens)):
-            return _code_runs_stdin(payload, evals, nest + 1, capped)
+        if start == program:
+            if payload := launcher_payload(name, tokens):
+                return _code_runs_stdin(payload, evals, nest + 1, capped)
+            return bool(tokens) and _program_runs_stdin(word, name, tokens, evals, nest, capped)
+    return False
+
+
+def _program_runs_stdin(word: str, name: str, tokens: list[str], evals: int, nest: int,
+                        capped: list[str] | None) -> bool:
+    """The runners one step from a blocked form (review S4): a shell whose ``-c`` code runs its stdin (``sh -c
+    sh``, ``bash -c 'cat | sh'``), ``su`` / ``runuser`` with no command and ``sudo -s`` / ``-i`` with none (each
+    starts a shell on stdin), ``$SHELL``, and a command word that is what a substitution reading stdin prints
+    (``$(cat)``, also as eval's code: ``eval "$(cat)"``)."""
+    from approval.detection.literal_stdin import _reads_stdin_program
+    from approval.detection.patterns import _SHELL_NAMES
+    from approval.detection.stdin_programs import _bash_exec_payload
+
+    if word in ("$SHELL", "${SHELL}"):
+        name, tokens = "sh", ["sh", *tokens[1:]]
+        if _reads_stdin_program(tokens):
+            return True
+    if name in _SHELL_NAMES:
+        found, payload = _bash_exec_payload(tokens[1:])
+        return found and payload is not None and _code_runs_stdin(payload, evals, nest + 1, capped)
+    if name in ("su", "runuser"):
+        return True  # launcher_payload found no command: su starts the user's shell
+    if name == "sudo":
+        return any(option in ("--shell", "--login") or re.fullmatch(r"-[A-Za-z]*[is][A-Za-z]*", option)
+                   for option in tokens[1:])
+    body = _substitution_body(tokens[0])
+    return body is not None and _passes_stdin(body)
+
+
+def _passes_stdin(code: str) -> bool:
+    """Whether *code* prints the text on its stdin: a pipeline of it starts with ``tee``, or with ``cat``,
+    ``tac``, ``head`` or ``tail`` given no file but stdin."""
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _shell_segment_tokens
+    from approval.detection.stdin_programs import is_stdin_path
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    for (start, end), *_ in _pipelines(code):
+        segment = code[start:end].strip()
+        argv = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
+        name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() if argv else ""
+        if name == "tee":
+            return True
+        if name not in ("cat", "tac", "head", "tail"):
+            continue
+        operands, args = [], iter(argv[1:])
+        for arg in args:
+            if name in ("head", "tail") and arg in ("-n", "-c", "--lines", "--bytes"):
+                next(args, None)
+            elif arg == "-" or not arg.startswith("-"):
+                operands.append(arg)
+        if all(arg == "-" or is_stdin_path(arg) for arg in operands):
+            return True
     return False
 
 
@@ -295,7 +351,7 @@ def _code_runs_stdin(code: str, evals: int, nest: int, capped: list[str] | None)
 def _xargs_runs_items(tokens: list[str]) -> bool:
     """Whether ``xargs …`` (*tokens*) runs its input items as the program: its command is only wrappers
     (``xargs sudo``, ``xargs nice``), or a shell or interpreter whose code the items become (``xargs -0 bash -c``)."""
-    from approval.detection.patterns import _argv_carried_program
+    from approval.detection.patterns import _argv_carried_program, _shell_segment_tokens
     from approval.detection.stdin_programs import _xargs_stdin_program
     from approval.detection.wrappers import _wrapper_prefix_end
 
@@ -306,7 +362,47 @@ def _xargs_runs_items(tokens: list[str]) -> bool:
     command = shlex.join(values[program:]) + " x"
     if _wrapper_prefix_end(command, 0) == len(command) - 1:
         return True
+    # `xargs -I{} {}`: the replace string is the program, so each item runs as it (review S4).
+    replace = _xargs_replace(values[:program])
+    if replace and (argv := _shell_segment_tokens(command, _wrapper_prefix_end(command, 0)) or []) and replace in argv[0]:
+        return True
     return _xargs_stdin_program(0, [(0, 0, token) for token in tokens], values) is not None
+
+
+def _xargs_replace(options: list[str]) -> str | None:
+    """The replace string xargs *options* set: ``-I R`` / ``-IR``, ``-i`` (``{}``) / ``-iR``, ``--replace[=R]``."""
+    replace, index = None, 0
+    while index < len(options):
+        option, index = options[index], index + 1
+        if option.startswith("--replace"):
+            replace = option.partition("=")[2] or "{}"
+        elif option.startswith("-") and not option.startswith("--"):
+            for at, char in enumerate(option[1:], start=2):
+                rest = option[at:]
+                if char == "I":
+                    replace = rest or (options[index] if index < len(options) else None)
+                elif char == "i":
+                    replace = rest or "{}"
+                elif char not in "adELnPsel":
+                    continue
+                index += not rest and char in "adELnPsI"  # the value is the next word
+                break
+    return replace
+
+
+def _here_string_runs(stage: str, evals: int, nest: int, capped: list[str] | None):
+    """Listings in a here-string's substitutions when *stage* runs its stdin: the shell expands the word before
+    the program reads it, so ``sh <<< "$(sudo -l reboot)"`` and ``bash <<< $(sudo -l reboot)`` run the listing
+    (review S4). Single-quoted text is literal, and ``literal_stdin`` reads it."""
+    from approval.detection.patterns import _read_shell_word
+
+    if "<<<" not in stage:
+        return
+    for match in re.finditer(r"<<<\s*", stage):
+        _, end, word = _read_shell_word(stage, match.end())
+        listed = [listed for body in _bodies(word, "substitution") for listed in _emitted(body, evals, nest + 1)]
+        if listed and _runs_stdin(stage[:match.start()] + " " + stage[end:], evals, nest, capped):
+            yield from listed
 
 
 def _xargs_arg_file(stage: str) -> str | None:
