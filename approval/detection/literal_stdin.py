@@ -19,7 +19,7 @@ _EXPANSION_RE = re.compile(r"[$`]")
 _PROCSUB_RE = re.compile(r"<\s*<\(|(?<![<>])<\(")
 # Cheap prefilters before any tokenizing: a word that may run stdin, and a stage that may print literal text.
 _MAY_FEED_SHELL_RE = re.compile(r"(?<![\w.-])(?:[a-z]*sh|nu|xonsh|elvish|at|batch|source|\.)(?![\w-])", re.IGNORECASE)
-_PRINTER_RE = re.compile(r"\s*(?:\S*/)?['\"]?(?:echo|printf)\b", re.IGNORECASE)
+_PRINTER_RE = re.compile(r"(?<!\S)(?:\S*/)?['\"]?(?:echo|printf)\b", re.IGNORECASE)  # first, or after a wrapper
 _REDIRECT_WORD_RE = re.compile(r"\d*[<>]+&?\d*")
 # Invocation options whose value is the next word, so it is not the script (`sh -o posix`, `bash --rcfile f`):
 # bash(1) and `bash --help` (5.3); dash(1), zsh(1) and zshoptions(1), ksh93(1), mksh(1), yash and fish(1) from their
@@ -33,9 +33,15 @@ _SHELL_VALUED_OPTIONS = {
     "zsh": _SH_VALUED | {"--emulate"},
     "ksh": _SH_VALUED | {"-R"},
     **dict.fromkeys(("mksh", "lksh"), _SH_VALUED | {"-T"}),
-    "fish": frozenset({"-o", "-C", "-d", "--init-command", "--debug", "--debug-output", "--profile",
+    "fish": frozenset({"-o", "-C", "-d", "-f", "-D", "--init-command", "--debug", "--debug-output", "--profile",
                        "--profile-startup", "--features"}),
 }
+# Shells whose -s (alone or in a bundle: `-es`, `-xs`) reads the program from stdin, the words after it being
+# positional parameters (`bash -s x`, `sh -s -- a b`): every family above but fish, whose -s is something else.
+_STDIN_FLAG_SHELLS = frozenset(_SHELL_VALUED_OPTIONS) - {"fish"}
+# The startup file a shell runs before its script: BASH_ENV for a non-interactive bash, ENV for an interactive
+# sh (and bash in posix mode). Named by an assignment before the program (`BASH_ENV=/dev/stdin bash x.sh`).
+_ENV_STARTUP_RE = re.compile(r"(?<![\w$])(?:BASH_)?ENV=")
 # Valued options whose value is a file bash runs before the script under -i: a stdin path there reads stdin.
 _RCFILE_OPTIONS = frozenset({"--rcfile", "--init-file"})
 
@@ -73,7 +79,7 @@ def _reads_stdin_program(argv: list[str], rcfile: bool = True) -> bool:
     False, a stdin ``--rcfile`` / ``--init-file`` does not count: the question is then whether a ``<(…)``
     word after *argv* is the script, and the rcfile reads stdin, not that word."""
     from approval.detection.patterns import _SHELL_NAMES, _bash_exec_payload, _deobfuscate_shell_word_for_detection
-    from approval.detection.stdin_programs import _STDIN_PATHS
+    from approval.detection.stdin_programs import is_stdin_path
 
     if not argv:
         return False
@@ -81,12 +87,20 @@ def _reads_stdin_program(argv: list[str], rcfile: bool = True) -> bool:
     if name in _QUEUEING:
         return True
     if name in ("source", "."):
-        return len(argv) > 1 and argv[1] in _STDIN_PATHS
+        return len(argv) > 1 and is_stdin_path(argv[1])
     if name not in _SHELL_NAMES:
         return False
     found, _ = _bash_exec_payload(argv[1:])
     word = _script_word(argv, rcfile)
-    return not found and (word is None or argv[word] in _STDIN_PATHS)
+    if found and word is not None and argv[word - 1] in _RCFILE_OPTIONS and is_stdin_path(argv[word]):
+        return _interactive(argv)  # `bash --rcfile /dev/stdin -i -c CMD`: -i runs the rcfile before CMD
+    return not found and (word is None or is_stdin_path(argv[word]))
+
+
+def _interactive(argv: list[str]) -> bool:
+    """Whether a short option bundle among the shell's options (before its script or -c string) holds ``i``."""
+    end = _script_word(argv, rcfile=False) or len(argv)
+    return any(re.fullmatch(r"-[A-Za-z]*i[A-Za-z]*", word) for word in argv[1:end])
 
 
 def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
@@ -94,9 +108,11 @@ def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
     (_SHELL_VALUED_OPTIONS) or a redirection: the script the shell runs. With *rcfile*, a stdin path given to
     ``--rcfile`` / ``--init-file`` is returned instead, so it reads as stdin: under ``-i`` bash runs it before
     the script (``-o`` / ``-O`` values stay skipped: bash rejects ``-o /dev/stdin``).
+    With *rcfile*, a ``-s`` bundle (``_STDIN_FLAG_SHELLS``) ends the walk with None: the shell reads stdin and the
+    words after it are its arguments. A bundle with two value letters (``-oO pipefail extglob``) takes two words.
     :func:`_decisive_prefix` relies on this walk deciding each index from the words before it."""
     from approval.detection.patterns import _deobfuscate_shell_word_for_detection
-    from approval.detection.stdin_programs import _BASH_SHORT_OPTION_LETTERS, _STDIN_PATHS
+    from approval.detection.stdin_programs import _BASH_SHORT_OPTION_LETTERS, is_stdin_path
 
     name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() if argv else ""
     valued = _SHELL_VALUED_OPTIONS.get(name, frozenset())
@@ -108,12 +124,13 @@ def _script_word(argv: list[str], rcfile: bool = True) -> int | None:
                 return index
             index += 1
             continue
-        if rcfile and word in valued & _RCFILE_OPTIONS and index + 1 < len(argv) and argv[index + 1] in _STDIN_PATHS:
+        if rcfile and word in valued & _RCFILE_OPTIONS and index + 1 < len(argv) and is_stdin_path(argv[index + 1]):
             return index + 1
-        letters = set(word[1:])
-        takes_value = word in valued or (word[1:2] not in ("-", "") and letters <= _BASH_SHORT_OPTION_LETTERS
-                                         and any(f"-{letter}" in valued for letter in letters & {"o", "O"}))
-        index += 2 if takes_value else 1
+        if rcfile and name in _STDIN_FLAG_SHELLS and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
+            return None
+        bundle = word[1:2] not in ("-", "") and set(word[1:]) <= _BASH_SHORT_OPTION_LETTERS
+        values = 1 if word in valued else sum(f"-{letter}" in valued for letter in word[1:] if letter in "oO") * bundle
+        index += 1 + values
     return None
 
 
@@ -131,27 +148,96 @@ def literal_stdin_programs(command: str):
     stages = _pipeline_stages(command)
     for left, right in itertools.pairwise(stages):
         if left is not None and right is not None and _MAY_FEED_SHELL_RE.search(right) \
-                and _PRINTER_RE.match(left) and not _EXPANSION_RE.search(left) \
-                and _reads_stdin_program(argv(right)) and (text := _printed(argv(left))):
+                and _PRINTER_RE.search(left) and not _expands(left) \
+                and reads_stdin_stage(right) and (text := _printed(argv(left))):
             yield text
     for stage in stages:
-        if stage is None or "<" not in stage or _EXPANSION_RE.search(stage):
+        if stage is None or "<" not in stage or _expands(stage):
             continue
-        tokens = argv(stage) if "<<<" in stage else []
-        if "<<<" in tokens and _reads_stdin_program(tokens[:tokens.index("<<<")]):
-            index = tokens.index("<<<") + 1
-            if index < len(tokens):
-                yield tokens[index]
-        closing = _closing_parens(stage) if "(" in stage else {}
-        heads = _StageHeads(stage)
-        for match in _PROCSUB_RE.finditer(stage):
-            # The prefix is read only for a closed body that prints, and tokenized once per stage
-            # (_StageHeads): re-tokenizing it for each printing `<(` was quadratic. A bare `<(` is read only
-            # as the script, so a stdin rcfile does not make it run (`bash --rcfile /dev/stdin -i x.sh <(…)`).
-            end = closing.get(match.end() - 1)
-            if end is not None and (text := _printed(argv(stage[match.end():end]))) \
-                    and heads.feeds(match.start(), rcfile=match.group() != "<("):
-                yield text
+        for reading in filter(None, (stage, fd_stdin_stage(stage))):
+            yield from _redirected_stdin_texts(reading, argv)
+
+
+def _redirected_stdin_texts(stage: str, argv):
+    """The literal text a here-string or a printing process substitution in *stage* hands a shell."""
+    tokens = argv(stage) if "<<<" in stage else []
+    if "<<<" in tokens and (_reads_stdin_program(tokens[:tokens.index("<<<")])
+                            or _env_reads_stdin(stage[:stage.index("<<<")])):
+        index = tokens.index("<<<") + 1
+        if index < len(tokens):
+            yield tokens[index]
+    closing = _closing_parens(stage) if "(" in stage else {}
+    heads = _StageHeads(stage)
+    for match in _PROCSUB_RE.finditer(stage):
+        # The prefix is read only for a closed body that prints, and tokenized once per stage
+        # (_StageHeads): re-tokenizing it for each printing `<(` was quadratic. A bare `<(` is read only
+        # as the script, so a stdin rcfile does not make it run (`bash --rcfile /dev/stdin -i x.sh <(…)`).
+        end = closing.get(match.end() - 1)
+        stdin = match.group() != "<("
+        if end is not None and (text := _printed(argv(stage[match.end():end]))) \
+                and (heads.feeds(match.start(), rcfile=stdin) or (stdin and _env_reads_stdin(stage[:match.start()]))):
+            yield text
+
+
+def reads_stdin_stage(segment: str, rcfile: bool = True) -> bool:
+    """:func:`_reads_stdin_program` for the command *segment* (wrappers peeled), or a stdin startup file named
+    by an assignment before it (:func:`_env_reads_stdin`)."""
+    from approval.detection.patterns import _shell_segment_tokens
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    segment = segment.strip()
+    argv = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
+    return _reads_stdin_program(argv, rcfile) or _env_reads_stdin(segment)
+
+
+def _env_reads_stdin(segment: str) -> bool:
+    """``BASH_ENV=/dev/stdin bash x.sh``, ``env BASH_ENV=/dev/stdin bash x.sh``, ``ENV=/dev/stdin sh -i x.sh``:
+    the startup file a shell runs before its script is stdin (fix review 7 S2). BASH_ENV counts for bash (and
+    sh, bash on many systems), ENV for an interactive shell of the sh families."""
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _shell_segment_tokens
+    from approval.detection.stdin_programs import is_stdin_path
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    if not _ENV_STARTUP_RE.search(segment):
+        return False
+    segment = segment.strip()
+    program = _wrapper_prefix_end(segment, 0)
+    argv = _shell_segment_tokens(segment, program) or []
+    if not argv:
+        return False
+    name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower()
+    startup = dict(word.partition("=")[::2] for word in _shell_segment_tokens(segment[:program], 0) or []
+                   if "=" in word)
+    if name in ("bash", "rbash", "sh") and is_stdin_path(startup.get("BASH_ENV", "")):
+        return True
+    return name in _STDIN_FLAG_SHELLS and is_stdin_path(startup.get("ENV", "")) and _interactive(argv)
+
+
+def fd_stdin_stage(stage: str) -> str | None:
+    """*stage* with a process substitution opened on fd N moved to stdin when the shell reads fd N
+    (``--rcfile /dev/fd/3``, ``bash /dev/fd/3``, ``<&3``; fix review 7 S4): ``bash --rcfile /dev/fd/3 -i x.sh
+    3< <(…)`` reads as ``bash --rcfile /dev/stdin -i x.sh < <(…)``. None when it has no such pair."""
+    from approval.detection.stdin_programs import _FD_PROCSUB_RE
+
+    for match in _FD_PROCSUB_RE.finditer(stage):
+        fd = match.group(1)
+        reads = re.compile(rf"(?<![\w/])(?:/dev/fd/{fd}|/proc/(?:self|thread-self)/fd/{fd})(?![\w/])|<&\s*{fd}(?!\d)")
+        if reads.search(stage, 0, match.start()):
+            head = reads.sub(lambda m: "" if m.group().startswith("<") else "/dev/stdin", stage[:match.start()])
+            return f"{head}< <({stage[match.end():]}"
+    return None
+
+
+def _expands(text: str) -> bool:
+    """Whether *text* holds a ``$`` or backtick the shell expands; one inside single quotes is literal text
+    (``printf '%s' '$(sudo -ll reboot)' | bash`` prints it as written)."""
+    from approval.detection.parser_budget import _scan_shell
+
+    if not _EXPANSION_RE.search(text):
+        return False
+    if "'" not in text:
+        return True
+    return any(kind != "esc" and quote != "'" and text[i] in "$`" for kind, i, _, quote in _scan_shell(text))
 
 
 class _StageHeads:

@@ -23,17 +23,21 @@ Each splice reads as the plain form, so the floor gives the verdict that form al
 hardening of the in-process approval floor, not a security boundary.
 """
 
+import posixpath
 import re
 import shlex
 
 # A script argument that names the program's own stdin: `bash /dev/stdin`, `python3 - < <(curl …)`.
 STDIN_SCRIPT_PATH = r"(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)"
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# The same file under the other names the kernel resolves to it (fix review 7 S4, 2026-12-21).
+_STDIN_NORMAL_PATHS = _STDIN_PATHS | {"/proc/thread-self/fd/0"}
 # The body of a process substitution that fetches: first, or after a separator or opener inside it
 # (`<(curl …)`, `<(cat <(curl …))`, `<(printf x; wget …)`).
 PROCSUB_FETCH = r"\((?:[^()]*?[|;&(]\s*)?\s*(?:curl|wget)\b"
 # A process substitution opened on fd N (`3< <(…)`), and a shell reading fd N as its stdin or script.
 _FD_PROCSUB_RE = re.compile(r"(?<![\w&>])([1-9])<\s*<\(")
+_STDIN_PROCSUB_RE = re.compile(r"(?<![\w&<>])0?<\s*<\(")
 
 _SOURCE_WORDS = frozenset({"source", "."})
 _FIND_WORDS = frozenset({"find"})
@@ -92,6 +96,14 @@ _READS_STDIN = {
 # here from patterns.py with _bash_exec_payload (2026-12-21).
 _BASH_OPTIONS_WITH_ARG = {"-O", "+O", "-o", "+o", "--init-file", "--rcfile"}
 _BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
+
+
+def is_stdin_path(word: str) -> bool:
+    """Whether *word* names the program's own stdin: one of ``_STDIN_PATHS`` or the same file spelled another
+    way (``/dev//stdin``, ``/dev/./stdin``, ``//dev/stdin``, ``/proc/thread-self/fd/0``)."""
+    if word in _STDIN_PATHS:
+        return True
+    return word.startswith("/") and re.sub(r"\A/+", "/", posixpath.normpath(word)) in _STDIN_NORMAL_PATHS
 
 
 def long_command_option(args: list[str], index: int):
@@ -187,9 +199,9 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
         # Read on its own, the launcher's words left as written: they may hold text other readings need.
         return (start, start, "", command) if command and name != "runuser" else None
     if name in _SOURCE_WORDS or name in _SHELL_NAMES:
-        if (fd_fed := _fd_procsub_splice(text, start)) is not None:
+        if (fd_fed := _fd_procsub_splice(text, start) or _stdin_option_splice(text, start)) is not None:
             return fd_fed
-        stdin = name in _SOURCE_WORDS and bool(values) and values[0] in _STDIN_PATHS
+        stdin = name in _SOURCE_WORDS and bool(values) and is_stdin_path(values[0])
         return (start, words[1][1], " \nsh", None) if stdin else None
     if name == "env":
         return _env_split_splice(text, start, words)
@@ -212,6 +224,22 @@ def _fd_procsub_splice(text: str, start: int):
         if re.search(rf"(?:<&\s*{fd}|/dev/fd/{fd}|/proc/self/fd/{fd})(?![\w/])", segment):
             return start, start + len(segment), " \nsh < " + segment[match.end() - 2:], None
     return None
+
+
+def _stdin_option_splice(text: str, start: int):
+    """`bash --rcfile /dev/stdin -i x.sh < <(curl …)`, `bash -s x < <(curl …)`: an option makes the shell run its
+    stdin although a script word follows (``literal_stdin._reads_stdin_program``), so the command reads as
+    `sh < <(curl …)` (fix review 7 N2)."""
+    from approval.detection.literal_stdin import _reads_stdin_program, _script_word
+    from approval.detection.patterns import _shell_segment_tokens
+
+    segment = text[start:_command_with_procsubs(text, start)[0]]
+    if (match := _STDIN_PROCSUB_RE.search(segment)) is None:
+        return None
+    argv = _shell_segment_tokens(segment[:match.start()], 0) or []
+    if _script_word(argv, rcfile=False) is None or not _reads_stdin_program(argv):
+        return None
+    return start, start + len(segment), " \nsh " + segment[match.start():], None
 
 
 def _env_split_splice(text: str, start: int, words):

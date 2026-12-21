@@ -37,8 +37,10 @@ def _pipe_launcher_re(name: str, short: str, long_opts: tuple, ws: str = r"\s") 
 
 
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
+# Fork (2026-12-21): an assignment before the shell (`| BASH_ENV=/dev/stdin bash x.sh`, `| X=1 sh`) runs it too.
+_PIPE_ASSIGNMENT_RE = r"[A-Za-z_]\w*+=[^\s|;&<>]*+"
 _PIPE_WRAPPERS_RE = (
     rf"(?>{_PIPE_PATH_PREFIX_RE}(?:"
     + "|".join(_pipe_launcher_re(n, *f) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items())
-    + r")\s++)*+"
+    + rf"|{_PIPE_ASSIGNMENT_RE})\s++)*+"
 )
