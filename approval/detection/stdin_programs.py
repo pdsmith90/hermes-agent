@@ -245,6 +245,8 @@ def _xargs_stdin_program(start: int, words, values: list[str]):
     family = _interpreter_family(name)
     if name in _SHELL_NAMES:
         found, code = _bash_exec_payload(args)
+        if found and code is not None and _bash_exec_payload([*args, "{}"])[1] != code:
+            code = None  # `fish --command=: -c`: the last flag has no value, so xargs's items are its code
     elif family is not None and (flag := _interpreter_exec_flag(family, args)):
         found = True
         code = next((args[k + 1] for k, arg in enumerate(args[:-1]) if arg == flag), None)

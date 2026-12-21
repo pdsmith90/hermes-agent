@@ -134,3 +134,25 @@ def test_long_command_option_does_not_hide_a_later_command(command):
 def test_long_command_option_does_not_hide_a_later_command_behind_ssh(command, monkeypatch):
     assert _verdict(command, monkeypatch, _CRON) == "block", command
     assert _verdict(command, monkeypatch, _GATEWAY) in ("ask", "block"), command
+
+
+@pytest.mark.parametrize("command", [
+    # a trailing -c with no value takes xargs's input items, which fish runs; the `--command` before it holds none
+    f"{_FETCH} | xargs fish --command=: -c", f"{_FETCH} | xargs fish --command : -c", f"{_FETCH} | xargs nu --commands=: -c",
+    f"{_FETCH} | xargs fish -i --command=: -c", f"{_FETCH} | xargs -0 timeout 5 fish --command=: -c",
+    f"{_FETCH} | xargs fish --command=: --command", f"xargs -a <({_FETCH}) fish --command=: -c",
+])
+def test_a_trailing_c_without_a_value_runs_the_xargs_items(command, monkeypatch):
+    assert detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "block", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "block", command
+
+
+@pytest.mark.parametrize("command", [
+    f"{_FETCH} | xargs fish --command=: -c 'echo hi'", f"{_FETCH} | xargs fish --command=: -c echo",
+    f"{_FETCH} | xargs fish --command", f"{_FETCH} | xargs fish -c 'echo hi'", f"{_FETCH} | xargs echo",
+])
+def test_a_command_string_after_the_last_c_leaves_the_items_as_data(command, monkeypatch):
+    assert not detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "allow", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "allow", command
