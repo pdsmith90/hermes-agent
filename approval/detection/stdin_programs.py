@@ -39,16 +39,20 @@ _SOURCE_WORDS = frozenset({"source", "."})
 _FIND_WORDS = frozenset({"find"})
 
 # Interpreter families `patterns._interpreter_family` did not know (hardening round 2, 2026-12-20), merged into its
-# tables: the name (matched lower-cased, whole), the code flags, and the options that take a separate value word.
-# lua: `-l mod`, `-j cmd` (LuaJIT); tclsh and wish run a script or their stdin and have no code flag, expect's -c
-# runs Tcl; Rscript and R run `-e EXPR` (R's `-f FILE`, `-d`, `-g` take a value).
+# tables: the name (matched lower-cased, whole), the code flags, the options that take a separate value word, and
+# the ones whose value is always attached to them. lua: `-l mod`, `-j cmd` (LuaJIT); LuaJIT's `-O` carries its value
+# (`-Omaxtrace=2000`, `-O-cse`, `-O3`), so the `e` or `c` inside it is no code flag. tclsh, wish and jimsh run a
+# script or their stdin and have no code flag (`-encoding`, `-sync`, `-colormap` are whole option words); expect's
+# `-c` runs Tcl, and its getopt bundles (`-dc`). Rscript and R run `-e EXPR` (R's `-f FILE`, `-d`, `-g` take a value).
 EXTRA_INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (
     ("lua", r"lua(?:jit)?(?:-?\d[\d.]*(?:-[a-z0-9]+)*)?(?:\.exe)?"),
-    ("tcl", r"(?:tclsh|wish)\d*(?:\.\d+)*(?:\.exe)?|expect(?:\.exe)?|jimsh(?:\.exe)?"),
+    ("tcl", r"(?:tclsh|wish)\d*(?:\.\d+)*(?:\.exe)?|jimsh(?:\.exe)?"),
+    ("expect", r"expect(?:\.exe)?"),
     ("r", r"rscript(?:\.exe)?|r(?:\.exe)?"),
 ))
-EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": {"-c"}, "r": {"-e"}}
-EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": {"-f"}, "r": {"-f", "-d", "-g"}}
+EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": set(), "expect": {"-c"}, "r": {"-e"}}
+EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": set(), "expect": {"-f"}, "r": {"-f", "-d", "-g"}}
+EXTRA_INTERPRETER_ATTACHED_VALUE = {"lua": {"-O"}}
 
 # Per interpreter family: code that evaluates a string, and code that reads the program's stdin. Both
 # must appear in the -c/-e code. `json.load(sys.stdin)` evaluates nothing; `exec(sys.stdin.read())` does.
@@ -63,7 +67,7 @@ _EVALUATES = {
     "julia": r"\b(?:include_string|eval)\s*\(|\bMeta\.parse\b",
     "lua": r"\b(?:load|loadstring|dofile|loadfile)\b",
     "r": r"\b(?:eval|evalq|parse|source|sys\.source|system2?)\s*\(",
-    "tcl": r"\b(?:eval|source|uplevel|subst)\b",
+    "expect": r"\b(?:eval|source|uplevel|subst)\b",
 }
 _READS_STDIN = {
     "python": r"\bstdin\b|\binput\s*\(|/dev/stdin|/dev/fd/0|\bopen\s*\(\s*0\s*[,)]|\bfileinput\b",
@@ -77,7 +81,7 @@ _READS_STDIN = {
     # A bare `dofile()` / `loadfile()` reads stdin; `io.read`, `io.lines()` and `io.stdin` read it as data.
     "lua": r"\bio\.(?:read|lines|stdin|input)\b|/dev/stdin|\b(?:dofile|loadfile)\s*\(\s*\)",
     "r": r"\bstdin\b|/dev/stdin|\breadline\b|\breadLines\s*\(\s*\)|\bscan\s*\(\s*(?:file\s*=\s*)?[\"']?\s*\)",
-    "tcl": r"\bstdin\b|/dev/stdin",
+    "expect": r"\bstdin\b|/dev/stdin",
 }
 
 

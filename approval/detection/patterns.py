@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -1378,7 +1378,7 @@ def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
         # flag. PowerShell's normal long options also use one dash, so bundle parsing never applies to that family.
         has_attached_option_value = any(
             option.startswith(short) and len(option) > len(short)
-            for short in with_arg if short.startswith("-") and not short.startswith("--")
+            for short in {*with_arg, *EXTRA_INTERPRETER_ATTACHED_VALUE.get(family, ())} if short.startswith("-") and not short.startswith("--")
         )
         if not powershell and not option.startswith("--") and len(option) > 2 and not has_attached_option_value:
             bundled = next((f"-{char}" for char in option[1:] if f"-{char}" in flags), None)
