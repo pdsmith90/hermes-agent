@@ -20,6 +20,7 @@ import re
 import shlex
 
 from approval.detection.literal_stdin import literal_stdin_programs
+from approval.detection.sudo_listing import executed_sudo_listings
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -369,6 +370,7 @@ def _carried_payloads(command: str):
             if payload or (payload := launcher_command(name, tokens[1:])):
                 yield payload
     yield from literal_stdin_programs(command)  # fork (2026-12-20): `echo reboot | sh`, `sh <<< reboot`
+    yield from executed_sudo_listings(command)  # fork (2026-12-20): `$(sudo -l reboot)`, `sudo -l reboot | sh`
 
 
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
