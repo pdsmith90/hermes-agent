@@ -240,6 +240,14 @@ def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
     return remaining > 0 or (base == "timeout" and bool(_WRAPPER_DURATION_RE.fullmatch(word)))
 
 
+def _skip_extra_values(command: str, pos: int, base: str, option: str, read_word) -> int:
+    """Step past the value words a launcher option takes after its first (`bwrap --bind SRC DEST`);
+    *read_word* is the detector's shell-word reader."""
+    for _ in range(_LAUNCHER_EXTRA_VALUES.get(base, {}).get(option, 0)):
+        pos = read_word(command, _skip_redirects(command, pos))[1]
+    return pos
+
+
 def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
     """Offset where the real program after any leading wrappers begins (*start* when none). *wrappers*
     collects the offset of each wrapper word in the chain (not its option values)."""
@@ -302,9 +310,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
                     continue
                 if kind == "num" and not _WRAPPER_NUMBER_RE.fullmatch(value):
                     return start  # invalid operand: the wrapper errors here
-                pos = vwe
-                for _ in range(_LAUNCHER_EXTRA_VALUES.get(base, {}).get(oword, 0)):
-                    pos = _read_shell_word(command, _skip_redirects(command, pos))[1]
+                pos = _skip_extra_values(command, vwe, base, oword, _read_shell_word)
                 continue
             if base == "env" and _ENV_ASSIGNMENT_RE.fullmatch(oword):
                 pos = owe
