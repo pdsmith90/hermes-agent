@@ -20,6 +20,7 @@ _PROCSUB_RE = re.compile(r"<\s*<\(|(?<![<>])<\(")
 # Cheap prefilters before any tokenizing: a word that may run stdin, and a stage that may print literal text.
 _MAY_FEED_SHELL_RE = re.compile(r"(?<![\w.-])(?:[a-z]*sh|nu|xonsh|elvish|at|batch|source|\.)(?![\w-])", re.IGNORECASE)
 _PRINTER_RE = re.compile(r"\s*(?:\S*/)?['\"]?(?:echo|printf)\b", re.IGNORECASE)
+_REDIRECT_WORD_RE = re.compile(r"\d*[<>]+&?\d*")
 
 
 def _decode(text: str) -> str:
@@ -65,7 +66,7 @@ def _reads_stdin_program(argv: list[str]) -> bool:
     if name not in _SHELL_NAMES:
         return False
     found, _ = _bash_exec_payload(argv[1:])
-    words = [word for word in argv[1:] if not word.startswith(("-", "+")) and not re.fullmatch(r"\d*[<>]+&?\d*", word)]
+    words = [word for word in argv[1:] if not word.startswith(("-", "+")) and not _REDIRECT_WORD_RE.fullmatch(word)]
     return not found and (not words or words[0] in _STDIN_PATHS)
 
 
@@ -95,14 +96,144 @@ def literal_stdin_programs(command: str):
             if index < len(tokens):
                 yield tokens[index]
         closing = _closing_parens(stage) if "(" in stage else {}
+        heads = _StageHeads(stage)
         for match in _PROCSUB_RE.finditer(stage):
-            # The prefix is tokenized only for a closed body that prints: once per `<(` was quadratic.
+            # The prefix is read only for a closed body that prints, and tokenized once per stage
+            # (_StageHeads): re-tokenizing it for each printing `<(` was quadratic.
             end = closing.get(match.end() - 1)
-            if end is None or not (text := _printed(argv(stage[match.end():end]))):
-                continue
-            head = argv(stage[:match.start()])
-            if _reads_stdin_program(head) or (bool(head) and head[-1] in ("source", ".")):
+            if end is not None and (text := _printed(argv(stage[match.end():end]))) and heads.feeds(match.start()):
                 yield text
+
+
+class _StageHeads:
+    """Whether ``argv(stage[:end])`` runs its stdin or ends in ``source`` / ``.``, the test each printing `<(`
+    makes of the stage before it, for growing *end*.
+
+    ``argv`` tokenizes the stripped segment from its wrapper-prefix end with shlex. The segment and that
+    end are still found as before, but the tokens come from one :class:`_PrefixTokens` per start offset,
+    advanced to each segment's end and read there as if the input stopped.
+    """
+
+    def __init__(self, stage: str):
+        self.stage = stage
+        self.lexers: dict[int, _PrefixTokens] = {}
+
+    def feeds(self, end: int) -> bool:
+        from approval.detection.wrappers import _wrapper_prefix_end
+
+        body = self.stage[:end].lstrip()
+        segment = body.rstrip()
+        lead = end - len(body)
+        start = lead + _wrapper_prefix_end(segment, 0)
+        lexer = self.lexers.get(start)
+        if lexer is None:
+            lexer = self.lexers[start] = _PrefixTokens(self.stage, start)
+        return lexer.feeds(lead + len(segment))
+
+
+class _PrefixTokens:
+    """shlex (posix, whitespace_split, punctuation ``<>``, no comments: ``patterns._shell_segment_tokens``) over
+    ``text[start:]``, run once and read at growing ends. It is shlex's own state machine, so the tokens read at
+    *end* are what ``_shell_segment_tokens(text[start:end], 0)`` returns, or None where it fails: an open
+    quote or a trailing escape."""
+
+    def __init__(self, text: str, start: int):
+        self.text, self.pos = text, start
+        self.state, self.quoted, self.escaped_from = " ", False, " "
+        self.chars: list[str] = []  # the token being read (a list: appending to a str is quadratic)
+        self.tokens: list[str] = []
+        self.cut: int | None = None  # tokens[:cut] decide _reads_stdin_program for any longer token list
+        self.cut_reads = False
+
+    def feeds(self, end: int) -> bool:
+        """``_reads_stdin_program(head) or (bool(head) and head[-1] in ("source", "."))`` for the tokens at *end*."""
+        while self.pos < end:
+            self._step(self.text[self.pos])
+            self.pos += 1
+        if self.state in "'\"\\":
+            return False  # shlex raises at the end: the old argv() read that as no tokens
+        partial = "".join(self.chars) if self.state in "ac" and (self.chars or self.quoted) else None
+        last = partial if partial is not None else (self.tokens[-1] if self.tokens else None)
+        if last is None:
+            return False
+        if self.cut is None:
+            self.cut = _decisive_prefix(self.tokens)
+            if self.cut is not None:
+                self.cut_reads = _reads_stdin_program(self.tokens[:self.cut])
+        if self.cut is not None:
+            reads = self.cut_reads
+        else:
+            reads = _reads_stdin_program(self.tokens + ([partial] if partial is not None else []))
+        return reads or last in ("source", ".")
+
+    def _emit(self) -> None:
+        self.tokens.append("".join(self.chars))
+        self.state, self.quoted, self.escaped_from = " ", False, " "
+        self.chars = []
+
+    def _step(self, char: str) -> None:
+        state = self.state
+        if state in "'\"":
+            self.quoted = True
+            if char == state:
+                self.state = "a"
+            elif char == "\\" and state == '"':
+                self.escaped_from, self.state = state, char
+            else:
+                self.chars.append(char)
+        elif state == "\\":
+            if self.escaped_from in "'\"" and char not in ("\\", self.escaped_from):
+                self.chars.append("\\")
+            self.chars.append(char)
+            self.state = self.escaped_from
+        elif char in " \t\r\n":
+            if state != " " and (self.chars or self.quoted):
+                self._emit()
+            self.state = " "
+        elif state == " ":
+            self._start(char)
+        elif state == "c" and char in "<>":
+            self.chars.append(char)
+        elif state == "c" or char in "<>":
+            self._emit()  # the char starts the next token (shlex pushes it back)
+            self._start(char)
+        else:
+            self._start_in_word(char)
+
+    def _start(self, char: str) -> None:
+        if char == "\\":
+            self.escaped_from, self.state = "a", char
+        elif char in "<>":
+            self.chars, self.state = [char], "c"
+        elif char in "'\"":
+            self.state = char
+        else:
+            self.chars, self.state = [char], "a"
+
+    def _start_in_word(self, char: str) -> None:
+        if char in "'\"":
+            self.state = char
+        elif char == "\\":
+            self.escaped_from, self.state = "a", char
+        else:
+            self.chars.append(char)
+
+
+def _decisive_prefix(tokens: list[str]) -> int | None:
+    """A length n where ``_reads_stdin_program`` of any list starting with ``tokens[:n]`` is that of
+    ``tokens[:n]``, or None while *tokens* is too short to tell. It reads ``argv[0]``, ``argv[1]``, the first
+    word (not an option, not a redirection), and ``_bash_exec_payload``'s option walk, which stops at or
+    before the first non-option that does not follow an option (only an option consumes the next word)."""
+    word = stop = None
+    for index in range(1, len(tokens)):
+        plain = not tokens[index].startswith(("-", "+"))
+        if word is None and plain and not _REDIRECT_WORD_RE.fullmatch(tokens[index]):
+            word = index
+        if stop is None and plain and (index == 1 or not tokens[index - 1].startswith(("-", "+"))):
+            stop = index
+        if word is not None and stop is not None:
+            return max(word, stop) + 1
+    return None
 
 
 def _closing_parens(text: str) -> dict[int, int]:
