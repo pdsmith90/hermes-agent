@@ -138,6 +138,21 @@ _EXECUTED = [
     "sudo -l reboot > a; cat a; " * 8 + "sudo -l reboot > f; sh f",
     "x=$(sudo -l ls); $x; " * 8 + "y=$(sudo -l reboot); $y",
     "".join(f"x{i}=$(sudo -l reboot); echo $x{i}; " for i in range(40)) + "y=$(sudo -l reboot); $y",
+    # stdout reaches the file, whatever the redirection order (FB2); overwriting or reassigning does not hide it.
+    "sudo -l reboot > f 2>&1; sh f",
+    "sudo -l reboot &> f; sh f",
+    "sudo -l reboot &>> f; sh f",
+    "sudo -l reboot 2>&1 > f; sh f",
+    "sudo -l reboot 2> f 1>&2; sh f",
+    "sudo -l reboot 2>f >g; sh g",
+    "sudo -l reboot > f; echo ls > f; sh f",
+    "x=$(sudo -l reboot); x=ls; $x",
+    "sudo -l reboot >//dev/null >f; sh f",
+    # A -n shell runs nothing, but not under -i, and not a later plain run of the file; stdin -n stays (N2).
+    "sudo -l reboot > out; bash -n out; bash out",
+    "sudo -l reboot > out; bash -ni out",
+    "sudo -l reboot | bash -n",
+    "bash -n <(sudo -l reboot)",
 ]
 
 _LITERAL_EXECUTED = [
@@ -198,6 +213,14 @@ _DATA = [
     "sudo -l reboot >/dev/null && bash --rcfile /dev/null -i",
     "sudo -l reboot 2>/dev/null >/dev//null; sh /dev//null",
     "sudo -l reboot | tee /dev/null; sh /dev/null",
+    "sudo -l reboot > //dev/null; bash -s < //dev/null",
+    "sudo -l reboot > /dev/./null; sh /dev/./null",
+    # The file holds stderr only (FB2); a -n shell reads the file and runs nothing (N2).
+    "sudo -l reboot 2> f; sh f",
+    "sudo -l reboot 2>> f; sh f",
+    "sudo -l reboot > out; bash -n out",
+    "sudo -l reboot > out; sh -n out",
+    "sudo -n -l reboot | tee /tmp/can; sh -n /tmp/can",
     # Many listings stored or printed, nothing run (review S1).
     "".join(f"x{i}=$(sudo -l reboot); echo $x{i}; " for i in range(100)),
     "".join(f"sudo -l reboot > f{i}; cat f{i}; " for i in range(100)),

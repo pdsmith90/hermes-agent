@@ -16,6 +16,7 @@ saved to a variable or a file and run later (``x=$(…); $x``, ``> f; sh f``) is
 (:func:`_readings`). Heuristic hardening, not a security boundary.
 """
 
+import bisect
 import itertools
 import os
 import re
@@ -32,10 +33,14 @@ _PARAM_DEFAULT_RE = re.compile(r"\$\{[A-Za-z_]\w*:?[-=](.*)\}")
 # `x=$(…)` / `x="$(…)"` / ``x=`…` ``: an assignment whose value is one command substitution.
 _ASSIGNED_RE = re.compile(r"([A-Za-z_]\w*)=(?=\"?(?:\$\(|`))")
 _DECLARING_RE = re.compile(r"(?:^|\s)(?:export|local|declare|typeset|readonly)(?:\s+[-+]\w+)*\s+\Z")
-# A redirection's target file (`> f`, `>> f`, `2> f`, `&> f`); `>&1` duplicates a descriptor instead.
-_REDIRECT_TARGET_RE = re.compile(r"(?:&>>?|(?<![<>&])\d?>>?)\s*(?![&>(])([^\s;&|<>()]+)")
+# An output redirection: `> f`, `N> f`, `N>> f`, `&> f`, `&>> f`, and a duplicate or close, `N>&M`, `>&-`. The
+# words after `>&` that are not a descriptor (`>&f`) are not read as a file.
+_REDIRECT_RE = re.compile(r"(?:&(?P<both>>)|(?<![\w$])(?P<fd>\d+)>|(?<![<>&])>)>?(?P<dup>&)?\s*(?![>(])"
+                          r"(?P<word>[^\s;&|<>()]+)")
 # A file name the flow reading finds as one run of these characters; any other name is matched as written.
 _PLAIN_WORD_RE = re.compile(r"[\w./~-]+")
+# A shell option that may be -n (noexec): only then does the flow reading look for a shell that runs nothing.
+_NOEXEC_RE = re.compile(r"(?<!\S)-[A-Za-z]*n|noexec")
 # Reserved words a stage may start with before its command (`if sudo -l reboot | sh; then`, `do … | sh`).
 _RESERVED_LEAD_RE = re.compile(r"\s*(?:(?:if|then|elif|else|do|while|until|!)\s+)+")
 # Over-deep code is recorded only when it may hold a listing (a sudo word and a list flag).
@@ -425,7 +430,8 @@ def _flowed(command: str, evals: int) -> str:
     becomes ``<(sudo -l reboot)``, so ``sh f``, ``sh < f``, ``source f`` and ``cat f | sh`` read as the
     process-substitution forms. All flows go into this one reading, in one pass, so none is dropped and a long
     script costs one more reading however many it holds (review S1, S3); a word two flows reach reads both
-    listings. A file word at a command position is left alone: the shell looks that name up on PATH."""
+    listings. A file word at a command position is left alone: the shell looks that name up on PATH; so is one a
+    ``-n`` shell reads, which parses it and runs nothing (N2)."""
     from approval.detection.patterns import _iter_shell_command_starts
 
     variables: dict[str, list[tuple[int, list[str]]]] = {}
@@ -437,6 +443,7 @@ def _flowed(command: str, evals: int) -> str:
     if not variables and not files:
         return command
     starts = set(_iter_shell_command_starts(command)) if files else set()
+    noexec, ordered = _NOEXEC_RE.search(command) is not None, sorted(starts)
     # File names that are not one plain run (`$f.log`, `a+b`) first, then variable references, then plain words.
     others = "|".join(re.escape(name) for name in sorted(files, key=len, reverse=True)
                       if not _PLAIN_WORD_RE.fullmatch(name))
@@ -452,11 +459,37 @@ def _flowed(command: str, evals: int) -> str:
         else:
             return text
         listed = [item for after, items in flows if after <= match.start() for item in items]
-        if not listed:
+        if not listed or (opener == "<(" and noexec and _parsed_only(command, ordered, match.start(), text)):
             return text
         return opener + "; ".join(_canonical(item) for item in dict.fromkeys(listed)) + ")"
 
     return word_re.sub(put_back, command)
+
+
+def _parsed_only(command: str, starts: list[int], at: int, name: str) -> bool:
+    """Whether the file word *name* at offset *at* is read by a shell that runs none of it: one with ``-n`` /
+    ``-o noexec`` among its options, none of them interactive (an interactive shell ignores ``-n``), and no
+    ``-c`` string, whose script or stdin the word is (``bash -n f``, ``sh -n < f``)."""
+    from approval.detection.literal_stdin import _interactive, _script_word
+    from approval.detection.patterns import (
+        _SHELL_NAMES, _deobfuscate_shell_word_for_detection, _shell_command_segment, _shell_segment_tokens)
+    from approval.detection.stdin_programs import _bash_exec_payload
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    index = bisect.bisect_right(starts, at) - 1
+    if index < 0:
+        return False
+    segment = _shell_command_segment(command, starts[index])
+    argv = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
+    if not argv or re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() not in _SHELL_NAMES:
+        return False
+    word = _script_word(argv, rcfile=False)
+    if word is None or _deobfuscate_shell_word_for_detection(argv[word]) != name or _bash_exec_payload(argv[1:])[0]:
+        return False
+    options = argv[1:word]
+    noexec = any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", option) for option in options) or any(
+        option == "-o" and value == "noexec" for option, value in itertools.pairwise(options))
+    return noexec and not _interactive(argv) and not any(option.startswith("+") for option in options)
 
 
 def _variable_flows(command: str, evals: int):
@@ -492,14 +525,33 @@ def _file_flows(command: str, evals: int):
             output = output + _emits(stage, evals, 1)
             if not output:
                 continue
-            files = [match.group(1) for match in _REDIRECT_TARGET_RE.finditer(stage)]
+            files = _stdout_files(stage)
             tokens = _shell_segment_tokens(stage.strip(), 0) or []
             if tokens and os.path.basename(_deobfuscate_shell_word_for_detection(tokens[0])) == "tee":
                 files += [token for token in tokens[1:] if not token.startswith("-")]
             for name in filter(None, dict.fromkeys(map(_deobfuscate_shell_word_for_detection, files))):
-                if os.path.normpath(name) == "/dev/null":
-                    continue  # it keeps nothing: `sudo -l reboot >/dev/null; bash -s </dev/null` runs no listing
+                if name.startswith("/") and re.sub(r"\A/+", "/", os.path.normpath(name)) == "/dev/null":
+                    continue  # it keeps nothing: `sudo -l reboot >//dev/null; bash -s </dev/null` runs no listing
                 yield end, name, output
+
+
+def _stdout_files(stage: str) -> list[str]:
+    """The files that the stdout of *stage* goes to at some step of its redirections, read left to right as
+    the shell applies them: ``> f``, ``> f 2>&1``, ``2>&1 > f``, ``&> f`` and ``2> f 1>&2`` write the listing to
+    ``f``; ``2> f`` and ``2>> f`` give it stderr only (FB2)."""
+    fds: dict[str, str | None] = {}
+    files = []
+    for match in _REDIRECT_RE.finditer(stage):
+        fd, word = match.group("fd") or "1", match.group("word")
+        if match.group("both"):
+            fds["1"] = fds["2"] = word
+        elif not match.group("dup"):
+            fds[fd] = word
+        elif word == "-" or word.isdigit():
+            fds[fd] = fds.get(word)
+        if fds.get("1") is not None:
+            files.append(fds["1"])
+    return files
 
 
 def _canonical(listed: str) -> str:
