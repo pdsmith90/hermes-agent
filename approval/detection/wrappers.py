@@ -341,8 +341,9 @@ def _su_command_payload(args: list[str]) -> str | None:
     return None
 
 
-def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run."""
+def _carried_payloads(command: str, capped: list[str] | None = None):
+    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run; *capped* as for
+    ``executed_sudo_listings``."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
         _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
@@ -370,7 +371,7 @@ def _carried_payloads(command: str):
             if payload or (payload := launcher_command(name, tokens[1:])):
                 yield payload
     yield from literal_stdin_programs(command)  # fork (2026-12-20): `echo reboot | sh`, `sh <<< reboot`
-    yield from executed_sudo_listings(command)  # fork (2026-12-20): `$(sudo -l reboot)`, `sudo -l reboot | sh`
+    yield from executed_sudo_listings(command, capped)  # fork (2026-12-20): `$(sudo -l reboot)`, `sudo -l reboot | sh`
 
 
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
@@ -450,7 +451,7 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
     for _ in range(_MAX_CARRIER_DEPTH):
         nested = []
         for source in frontier:
-            for payload in _carried_payloads(source):
+            for payload in _carried_payloads(source, capped):
                 if payload in seen:
                     continue
                 seen.add(payload)

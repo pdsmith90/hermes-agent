@@ -14,7 +14,6 @@ import os
 import re
 import shlex
 
-_MAX_EVAL_DEPTH = 4
 # Cheap prefilter: a sudo word (quotes or escapes may split it) and a list flag.
 _MAY_LIST_RE = re.compile(r"s[\\'\"]*u[\\'\"]*d[\\'\"]*o", re.IGNORECASE)
 # The list flags _SUDO_LIST exempts, one token each: `-n` / `--non-interactive` before `-l` / `-ln` / `--list`.
@@ -22,11 +21,14 @@ _NON_INTERACTIVE_RE = re.compile(r"-n+|--non-interactive")
 _LIST_FLAG_RE = re.compile(r"-n*l[ln]*|--list")
 
 
-def executed_sudo_listings(command: str, depth: int = 0):
-    """``sudo CMD`` for each sudo listing in *command* whose printed path the shell runs."""
+def executed_sudo_listings(command: str, capped: list[str] | None = None, depth: int = 0):
+    """``sudo CMD`` for each sudo listing in *command* whose printed path the shell runs. eval code nested past
+    the floor's ``_MAX_EVAL_NESTING`` is recorded in *capped*, as the floor's own walk does, so the caller
+    fails closed."""
     from approval.detection.literal_stdin import _PROCSUB_RE, _pipeline_stages, _reads_stdin_program
     from approval.detection.patterns import (
-        _deobfuscate_shell_word_for_detection, _eval_payloads, _iter_shell_command_word_spans, _shell_segment_tokens,
+        _MAX_EVAL_NESTING, _deobfuscate_shell_word_for_detection, _eval_payloads, _iter_shell_command_word_spans,
+        _shell_segment_tokens,
     )
     from approval.detection.wrappers import _wrapper_prefix_end
 
@@ -44,9 +46,11 @@ def executed_sudo_listings(command: str, depth: int = 0):
                 if _is_sudo(_deobfuscate_shell_word_for_detection(inner)) and (listed := _listed(body, start)):
                     yield listed
     # eval runs its arguments as code: `eval "$(sudo -l reboot)"` is `$(sudo -l reboot)` again.
-    if depth < _MAX_EVAL_DEPTH:
+    if depth < _MAX_EVAL_NESTING:
         for payload in _eval_payloads(command):
-            yield from executed_sudo_listings(payload, depth + 1)
+            yield from executed_sudo_listings(payload, capped, depth + 1)
+    elif capped is not None and next(_eval_payloads(command), None):
+        capped.append(command)
 
     def argv(segment: str) -> list[str]:
         segment = segment.strip()

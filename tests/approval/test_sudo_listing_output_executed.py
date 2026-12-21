@@ -8,7 +8,8 @@
 import pytest
 
 from approval import gate
-from approval.detection.patterns import detect_hardline_command
+from approval.detection.patterns import _MAX_EVAL_NESTING, _PARSER_LIMIT_DESCRIPTION, detect_hardline_command
+from approval.detection.sudo_listing import executed_sudo_listings
 
 _EXECUTED = [
     "$(sudo -l reboot)",
@@ -82,3 +83,46 @@ def test_the_gate_refuses_an_executed_listing_without_asking(monkeypatch, platfo
     monkeypatch.setattr(gate, "_human_decision", no_prompt)
     result = gate.check_all_command_guards(command, "local")
     assert result["approved"] is False and result.get("hardline")
+
+
+def _eval_nested(depth, quoted):
+    """``$(sudo -l reboot)`` under *depth* evals: one word per eval (``eval eval '…'``), or each eval's code
+    double-quoted inside the next."""
+    if not quoted:
+        return "eval " * depth + "'$(sudo -l reboot)'"
+    command = "$(sudo -l reboot)"
+    for _ in range(depth):
+        command = 'eval "' + command.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return command
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids=["eval words", "quoted eval code"])
+@pytest.mark.parametrize("depth", range(1, 9))
+def test_an_executed_listing_is_read_through_as_many_evals_as_the_floor_unwraps(depth, quoted):
+    # Final review S2: the scan stopped at 4 evals, so 5 to 8 were allowed; the floor unwraps 8.
+    assert detect_hardline_command(_eval_nested(depth, quoted)) == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids=["eval words", "quoted eval code"])
+@pytest.mark.parametrize("depth", [9, 12])
+def test_an_executed_listing_past_the_floors_eval_limit_fails_closed(depth, quoted):
+    assert detect_hardline_command(_eval_nested(depth, quoted)) == (True, _PARSER_LIMIT_DESCRIPTION)
+
+
+def test_the_listing_scan_records_eval_code_past_the_limit_for_the_caller():
+    capped = []
+    command = _eval_nested(_MAX_EVAL_NESTING + 1, False)
+    assert list(executed_sudo_listings(command, capped)) == []
+    assert capped == ["eval $(sudo -l reboot)"]  # eval code at the 8th level, dequoted
+    capped = []
+    assert list(executed_sudo_listings(_eval_nested(_MAX_EVAL_NESTING, False), capped)) == ["sudo reboot"]
+    assert capped == []
+
+
+@pytest.mark.parametrize("platform_env", [
+    {"HERMES_CRON_SESSION": "1"},
+    {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"},
+], ids=["cron", "gateway"])
+@pytest.mark.parametrize("depth", [5, 8])
+def test_the_gate_refuses_a_listing_under_five_to_eight_evals_without_asking(monkeypatch, platform_env, depth):
+    test_the_gate_refuses_an_executed_listing_without_asking(monkeypatch, platform_env, _eval_nested(depth, False))
