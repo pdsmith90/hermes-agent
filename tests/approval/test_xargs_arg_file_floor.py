@@ -54,3 +54,21 @@ def test_arg_file_fetch_reads_as_the_pipe(command, plain):
 def test_arg_file_data_stays_allowed(command):
     assert not detect_remote_exec_command(command)[0], command
     assert gate._floor_block(command, sudo_guard=True) is None, command
+
+
+@pytest.mark.parametrize("comment", ["# note", "#note", " # run", "\t# note"])
+@pytest.mark.parametrize(("command", "plain"), [
+    (f"xargs -a <({_FETCH}) sh -c", f"{_FETCH} | xargs sh -c"),
+    (f"xargs -a <({_FETCH}) bash -c", f"{_FETCH} | xargs bash -c"),
+    (f"xargs -0a <({_FETCH}) sh -c", f"{_FETCH} | xargs -0 sh -c"),
+])
+def test_a_trailing_comment_does_not_hide_the_code_flag(command, plain, comment):
+    # The comment must not be glued to the last word (`sh -c# note` is not `sh -c`).
+    assert detect_remote_exec_command(f"{plain} {comment}")[0], plain
+    assert detect_remote_exec_command(f"{command} {comment}")[0], command
+    assert gate._floor_block(f"{command} {comment}", sudo_guard=True) is not None, command
+
+
+def test_a_trailing_comment_leaves_a_local_arg_file_alone():
+    assert gate._floor_block("xargs -a list.txt rm # note", sudo_guard=True) is None
+    assert gate._floor_block("xargs -a <(ls) sh -c # note", sudo_guard=True) is None

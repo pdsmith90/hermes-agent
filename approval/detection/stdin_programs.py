@@ -213,7 +213,7 @@ def _xargs_arg_file_splice(text: str, start: int):
         long_name = option and option.group(2)
         if option and (not long_name or "--arg-file".startswith(long_name)):
             body, flags = text[opened + 2:closed - 1], (option.group(1) or "").removeprefix("-")
-            return start, end, f" \n{body} | {text[start:option.start()]}{'-' + flags if flags else ''}{text[closed:end]}".rstrip(), None
+            return start, end, f" \n{body} | {text[start:option.start()]}{'-' + flags if flags else ''}{text[closed:end]}", None
     return None
 
 
