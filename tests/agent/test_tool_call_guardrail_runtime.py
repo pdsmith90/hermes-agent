@@ -95,10 +95,10 @@ def _hard_stop_config(**overrides) -> dict:
     return cfg
 
 
-@pytest.mark.parametrize("platform", ["telegram", "cron", "cli", "tui", "desktop", "acp"])
-def test_every_platform_steers_a_repeated_identical_call_the_same_way(platform):
-    """#96247: gateway/cron used to halt and attended surfaces only warned; now every surface
-    refuses the 6th identical call with the same steer and none stops the turn."""
+@pytest.mark.parametrize("platform", ["telegram", "cli", "tui", "desktop", "acp"])
+def test_every_platform_but_cron_steers_a_repeated_identical_call_the_same_way(platform):
+    """#96247: gateway used to halt and attended surfaces only warned; now every surface but cron
+    refuses the 6th identical call with the same steer and none stops the turn (cron: below)."""
     agent = _make_agent("web_search", platform=platform)
     args = {"query": "same"}
 
@@ -615,6 +615,39 @@ def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():
     assert dispatched == 5
     assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
     assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
+
+
+@pytest.mark.parametrize("tool, calls, results, code, dispatched", [
+    # The model repeats a failing call; each error text differs, so only the exact-failure check can stop it.
+    ("mcp_gh_search", [{"q": "x"}] * 8, [json.dumps({"error": f"boom {i}"}) for i in range(8)],
+     "repeated_exact_failure_block", 5),
+    # A search repeated between others, answering the same each time.
+    ("web_search", [{"q": "x"} if i % 2 == 0 else {"q": f"y{i}"} for i in range(14)],
+     [json.dumps({"r": "same" if i % 2 == 0 else i}) for i in range(14)], "idempotent_no_progress_block", 10),
+    # A state-changing call that succeeds with a fresh id each time.
+    ("kanban_comment", [{"task_id": "t1", "body": "hi"}] * 8, [json.dumps({"ok": True, "comment_id": i}) for i in range(8)],
+     "identical_call_streak_halt", 5),
+])
+def test_cron_ends_the_turn_on_a_refused_identical_call(tool, calls, results, code, dispatched):
+    """Platform cron: the before-call checks stop the turn as on pds, in the real loop. The refused call is never
+    dispatched and the turn ends with the guardrail halt instead of the model's next answer."""
+    cfg = {"tool_loop_guardrails": {"hard_stop_after": {"exact_failure": 5, "idempotent_no_progress": 5}}}
+    agent = _make_agent(tool, config=cfg, platform="cron", max_iterations=20)
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(tool, json.dumps(a), f"c{i}")])
+        for i, a in enumerate(calls)
+    ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
+    with (
+        patch("tools.calls.handle_function_call", side_effect=results) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        out = agent.run_conversation("go")
+    assert dispatch.call_count == dispatched
+    assert out["turn_exit_reason"] == "guardrail_halt" and out["final_response"] != "MODEL-ANSWERED"
+    assert out["guardrail"]["code"] == code and out["guardrail"]["count"] == 5
+    assert len([m for m in out["messages"] if m.get("role") == "tool"]) == dispatched + 1  # the refusal answers its call
 
 
 @pytest.mark.parametrize("exact_failure, calls", [

@@ -661,6 +661,108 @@ def test_the_cron_halt_ends_the_turn_through_the_agent():
     assert "Tool loop hard stop" in result
 
 
+# ── fork: on platform cron the before-call refusals stop the turn again, as on pds ──
+# check -> (calls that run before the refusal, steer code, halt action, halt code, pds message at the refusal)
+_SAME = {"q": "same"}
+_BEFORE_CALL_CASES = {
+    "exact_failure": (
+        [("mcp_x", _SAME, json.dumps({"error": f"boom {i}"}), True) for i in range(8)],
+        5, "repeated_exact_failure_steer", "block", "repeated_exact_failure_block",
+        "Blocked mcp_x: the same tool call failed 5 times with identical arguments. "
+        "Stop retrying it unchanged; change strategy or explain the blocker."),
+    # Read-only calls repeated BETWEEN other searches: back to back they would reach the streak halt first.
+    "no_progress": (
+        [call for i in range(8) for call in (("web_search", _SAME, '{"r": "same"}', False),
+                                             ("web_search", {"q": f"x{i}"}, json.dumps({"r": i}), False))],
+        10, "idempotent_no_progress_steer", "block", "idempotent_no_progress_block",
+        "Blocked web_search: this read-only call returned the same result 5 times. "
+        "Stop repeating it unchanged; use the result already provided or try a different query."),
+    # A state-changing call whose results differ only by id: the byte-identical streak never forms.
+    "successful_replay": (
+        [("kanban_comment", {"body": "hi"}, json.dumps({"ok": True, "comment_id": i}), False) for i in range(8)],
+        5, "repeated_successful_call_steer", "halt", "identical_call_streak_halt",
+        "Stopped kanban_comment: the same call with identical arguments returned the same result "
+        "5 times in a row. Stop repeating it unchanged; use the result already provided or change strategy."),
+}
+
+
+def _until_refused(platform, case, config=None):
+    """Run the case's calls through before_call / after_call / observe_call as the agent loop does, up to
+    the first one the controller refuses; return (calls run, decision, controller)."""
+    calls = _BEFORE_CALL_CASES[case][0]
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig.from_mapping(config or _LIVE_GUARDRAILS, platform=platform))
+    for n, (tool, args, result, failed) in enumerate(calls):
+        decision = controller.before_call(tool, args)
+        if not decision.allows_execution:
+            return n, decision, controller
+        controller.after_call(tool, args, result, failed=failed)
+        controller.observe_call(tool, args, result, failed=failed)
+        assert controller.halt_decision is None, f"halted early at call {n + 1}"
+    raise AssertionError("never refused")
+
+
+@pytest.mark.parametrize("case", list(_BEFORE_CALL_CASES))
+def test_cron_stops_the_turn_at_each_before_call_check(case):
+    _, ran, _, action, code, message = _BEFORE_CALL_CASES[case]
+    done, decision, controller = _until_refused("cron", case)
+    assert done == ran  # pds's call: the 6th identical one (the 11th with a search between each)
+    assert (decision.action, decision.code, decision.count) == (action, code, 5)
+    assert decision.message == message
+    assert not decision.allows_execution and decision.should_halt
+    assert controller.halt_decision is decision
+    # Not run, not counted: a second refusal in the same turn is a steer (only the first is the halt),
+    # and its count is still run + 1.
+    tool, args = _BEFORE_CALL_CASES[case][0][done][:2]
+    again = controller.before_call(tool, args)
+    assert (again.action, again.code, again.count) == ("steer", _BEFORE_CALL_CASES[case][2], 6)
+    assert controller.halt_decision is decision
+
+
+@pytest.mark.parametrize("platform", ["telegram", "cli", "api_server", None])
+@pytest.mark.parametrize("case", list(_BEFORE_CALL_CASES))
+def test_other_platforms_keep_the_before_call_steer(case, platform):
+    _, ran, steer_code, *_ = _BEFORE_CALL_CASES[case]
+    done, decision, controller = _until_refused(platform, case)
+    assert done == ran
+    assert (decision.action, decision.code, decision.count) == ("steer", steer_code, 6)
+    assert not decision.should_halt and controller.halt_decision is None
+
+
+@pytest.mark.parametrize("case", list(_BEFORE_CALL_CASES))
+def test_cron_without_hard_stops_keeps_the_before_call_steer(case):
+    _, decision, controller = _until_refused(
+        "cron", case, dict(_LIVE_GUARDRAILS, non_interactive_hard_stop_enabled=False))
+    assert decision.action == "steer" and decision.count == 6 and controller.halt_decision is None
+
+
+def test_cron_streak_halt_comes_before_the_successful_replay_check_on_identical_results():
+    # Byte-identical results: observe_call's streak halt ends the turn after the 5th call, so the
+    # before-call check (which refuses the 6th) is never reached; ids that change reach it instead.
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping(_LIVE_GUARDRAILS, platform="cron"))
+    args = {"body": "hi"}
+    for n in range(1, 6):
+        assert controller.before_call("kanban_comment", args).allows_execution
+        controller.after_call("kanban_comment", args, '{"ok": true}', failed=False)
+        controller.observe_call("kanban_comment", args, '{"ok": true}', failed=False)
+        assert (controller.halt_decision is None) == (n < 5)
+    assert controller.halt_decision.code == "identical_call_streak_halt" and controller.halt_decision.count == 5
+
+
+@pytest.mark.parametrize("case", list(_BEFORE_CALL_CASES))
+def test_the_cron_before_call_halt_ends_the_turn_through_the_agent(case):
+    from types import SimpleNamespace
+
+    from run_agent import AIAgent
+
+    agent = SimpleNamespace(_tool_guardrail_halt_decision=None)
+    _, decision, agent._tool_guardrails = _until_refused("cron", case)
+    agent._set_tool_guardrail_halt = lambda d: AIAgent._set_tool_guardrail_halt(agent, d)
+    result = json.loads(AIAgent._guardrail_block_result(agent, decision))  # what the loop hands the model
+    assert agent._tool_guardrail_halt_decision is decision
+    assert result["error"] == decision.message and result["guardrail"]["code"] == _BEFORE_CALL_CASES[case][4]
+
+
 def test_fact_store_streak_still_resets_when_the_facts_change():
     controller = ToolCallGuardrailController(
         ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=3)

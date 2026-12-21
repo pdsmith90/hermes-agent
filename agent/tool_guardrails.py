@@ -4,10 +4,11 @@ The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
 
-A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
-decision is a ``steer`` that tells the model, inside the tool result, how many times it
-made the call and that it must change approach or answer. The iteration budget is the
-backstop for a model that ignores it (#96247).
+A repeated IDENTICAL call never ends the turn on any surface but platform cron: past the
+threshold the decision is a ``steer`` that tells the model, inside the tool result, how many
+times it made the call and that it must change approach or answer. The iteration budget is the
+backstop for a model that ignores it (#96247). On platform cron (``identical_halt_enabled``)
+the turn's first such decision, including the before-call refusals, stops the turn instead.
 """
 
 from __future__ import annotations
@@ -126,9 +127,10 @@ class LoopCapConfig:
 @dataclass(frozen=True)
 class ToolCallGuardrailConfig:
     """Thresholds for per-turn tool-call loop detection. Warnings never prevent execution; the
-    identical-call steer (``*_block_after`` / ``no_progress_block_after``) fires on every platform;
-    ``hard_stop_enabled`` governs only the ``same_tool_failure`` turn halt (opt-in on interactive
-    platforms, default on for unattended gateway/cron platforms)."""
+    identical-call steer (``*_block_after`` / ``no_progress_block_after``) fires on every platform
+    (on platform cron it is a halt: ``identical_halt_enabled``); ``hard_stop_enabled`` governs only the
+    ``same_tool_failure`` turn halt (opt-in on interactive platforms, default on for unattended
+    gateway/cron platforms)."""
 
     warnings_enabled: bool = True
     hard_stop_enabled: bool = False
@@ -141,9 +143,10 @@ class ToolCallGuardrailConfig:
     no_progress_block_after: int = 5
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
-    # Fork: on platform cron with hard stops on, the identical-call streak and the batch-cycle
-    # detector halt the turn (as before #96247) instead of steering it. Nobody reads a cron turn,
-    # so a model that ignores the steer replays to max_turns. Set by from_mapping, never by config.
+    # Fork: on platform cron with hard stops on, the identical-call streak, the batch-cycle detector
+    # and the before-call refusals (exact failure, read-only no-progress, successful replay) halt the
+    # turn (as before #96247) instead of steering it. Nobody reads a cron turn, so a model that
+    # ignores the steer replays to max_turns. Set by from_mapping, never by config.
     identical_halt_enabled: bool = False
 
     @classmethod
@@ -285,6 +288,15 @@ _DECISION_MESSAGES: dict[str, str] = {
         "arguments; it already succeeded, so the action is done and running it again would only "
         "duplicate its effect. Take the next step or answer the user."
     ),
+    # Platform cron only (identical_halt_enabled): the refusals above end the turn instead of steering it.
+    "repeated_exact_failure_block": (
+        "Blocked {tool_name}: the same tool call failed {count} times with identical arguments. "
+        "Stop retrying it unchanged; change strategy or explain the blocker."
+    ),
+    "idempotent_no_progress_block": (
+        "Blocked {tool_name}: this read-only call returned the same result {count} times. "
+        "Stop repeating it unchanged; use the result already provided or try a different query."
+    ),
     "same_tool_failure_halt": (
         "Stopped {tool_name}: it failed {count} times this turn. "
         "Stop retrying the same failing tool path and choose a different approach."
@@ -417,22 +429,30 @@ class ToolCallGuardrailController:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
         # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
-        # Steers (every surface) refuse the replay and count it, so a model that ignores the steer
-        # reads a rising count; the turn goes on and the iteration budget is the backstop.
+        # Steers refuse the replay and count it, so a model that ignores the steer reads a rising
+        # count; the turn goes on and the iteration budget is the backstop. On platform cron the
+        # turn's first refusal is the streak halt instead, and the turn ends.
         elif (
             self._tracks_successful_replay(tool_name, args)
             and self._successful_streak_count >= self.config.no_progress_block_after
         ):
+            if self._halts_identical():
+                return self._decide(
+                    "halt", "identical_call_streak_halt", tool_name, self._successful_streak_count, signature)
             self._successful_streak_count += 1
             return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
         # A mutation since this call last failed makes the retry a new experiment.
         exact_count = 0 if self._progress_since_failure.get(signature) else self._exact_failure_counts.get(signature, 0)
         if exact_count >= self.config.exact_failure_block_after:
+            if self._halts_identical():
+                return self._decide("block", "repeated_exact_failure_block", tool_name, exact_count, signature)
             self._exact_failure_counts[signature] = exact_count + 1
             return self._steer("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)
         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
         if record is not None and record[1] >= self.config.no_progress_block_after:
+            if self._halts_identical():
+                return self._decide("block", "idempotent_no_progress_block", tool_name, record[1], signature)
             self._no_progress[signature] = (record[0], record[1] + 1)
             return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
         # Loop caps apply regardless of hard_stop_enabled.
@@ -441,11 +461,16 @@ class ToolCallGuardrailController:
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
 
+    def _halts_identical(self) -> bool:
+        """Platform cron with hard stops on, and no halt recorded yet this turn: the next identical-call
+        steer is a halt (``identical_halt_enabled``)."""
+        return self.config.identical_halt_enabled and self._halt_decision is None
+
     def _identical_steer(self, kind: str, tool_name: str, count: int, signature: ToolCallSignature,
                          **fmt: Any) -> ToolGuardrailDecision:
         """The streak or cycle steer; with ``identical_halt_enabled`` (platform cron) the turn's first one
         is a halt (``<kind>_halt``), which the agent loop ends the turn on."""
-        if self.config.identical_halt_enabled and self._halt_decision is None:
+        if self._halts_identical():
             return self._decide("halt", f"{kind}_halt", tool_name, count, signature, **fmt)
         return self._steer(f"{kind}_steer", tool_name, count, signature, **fmt)
 
