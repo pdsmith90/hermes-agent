@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
-from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
+from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, long_command_option, BARE_R_INTERPRETER, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -527,7 +527,7 @@ _PIPE_SHELLS_RE = rf"(?:{_SHELL_NAMES_RE})"
 # Interpreters that execute a program read from stdin when given no script: no argument but options,
 # or `-` / `/dev/stdin` as the script (anything after it is the program's argv).
 _PIPE_INTERPRETERS_RE = (r"(?:python[23]?(?:\.\d+)?|pypy3?|node|nodejs|deno|bun|perl|ruby|php|julia|"
-                         r"lua(?:jit)?(?:-?\d[\d.]*)?|rscript|(?:tclsh|wish)\d*(?:\.\d+)*|expect|jimsh|(?<![\w.-])r)")
+                         r"lua(?:jit)?(?:-?\d[\d.]*)?|rscript|(?:tclsh|wish)\d*(?:\.\d+)*|expect|jimsh)")
 # Options before the script; -W/-X take a value (`python3 -W ignore`; matching is case-blind, so
 # -x too). -c/-e/-m end them: the program then comes from an argument (the -c/-e rules) or a
 # module, and stdin is only data.
@@ -765,7 +765,7 @@ DANGEROUS_PATTERNS = [
     (rf'(?<![\w.-])(?:{_SHELL_NAMES_RE})(?:(?:\s+(?:[-+]o\s+\w+|-[^\s<>|;&()]*|{STDIN_SCRIPT_PATH}))*\s+0?<\s*<|(?:\s+(?:[-+]o\s+\w+|-(?!-)[^\s<>|;&()sc]*|--[\w-]*))*\s+<)\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),  # fork: stdin, or the script (not after -s/-c)
     # Fork: an interpreter handed the remote text as its script file (`python3 <(curl …)`,
     # `node - < <(wget …)`) — the shell rule above only knew shells (2026-10-23 review).
-    (rf'\b{_PIPE_INTERPRETERS_RE}{_PIPE_INTERP_OPTS}(?:\s+{STDIN_SCRIPT_PATH})?\s+0?<?\s*<\s*{PROCSUB_FETCH}',
+    (rf'\b(?:{_PIPE_INTERPRETERS_RE}|{BARE_R_INTERPRETER}){_PIPE_INTERP_OPTS}(?:\s+{STDIN_SCRIPT_PATH})?\s+0?<?\s*<\s*{PROCSUB_FETCH}',
      "execute remote script via process substitution"),
     (_CMDPOS + rf'(?:source|\.)\s+<\s*{PROCSUB_FETCH}', "execute remote script via process substitution"),
     # Fork: the same wherever it stands, as the fork's rule had it before the merge took the command-position
@@ -787,7 +787,7 @@ DANGEROUS_PATTERNS = [
     # interpreter must stand where a command begins (_CMD_START), so its name as another program's
     # argument or inside quoted text does not count. Limits: an option value that is a separate word
     # (other than after -W/-X) hides what follows it, and the substitution must open the value.
-    (rf'{_CMD_START}{_PIPE_INTERPRETERS_RE}{_REMOTE_OWN_OPTS}\s+'
+    (rf'{_CMD_START}(?:{_PIPE_INTERPRETERS_RE}|{BARE_R_INTERPRETER}){_REMOTE_OWN_OPTS}\s+'
      rf'(?:(?:-\w*[cepr](?![\w-])|--(?:eval|print)(?![\w-]))[=\s]*|eval{_REMOTE_OWN_OPTS}\s+)'
      r'["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
      "execute remote content via command substitution"),
@@ -801,7 +801,7 @@ DANGEROUS_PATTERNS = [
      rf'(?:\s+{STDIN_SCRIPT_PATH})?(?:{_OUT_REDIRECT})*'
      r'\s*0?<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
      "execute remote content via command substitution"),
-    (rf'{_CMD_START}{_PIPE_INTERPRETERS_RE}(?:\s+run\b)?'
+    (rf'{_CMD_START}(?:{_PIPE_INTERPRETERS_RE}|{BARE_R_INTERPRETER})(?:\s+run\b)?'
      rf'(?:\s+(?:-[wx]\s*[^\s-]\S*|-(?![cem]\b)[\w-]*(?:=[^\s<>|;&()"\'`$]*)?)|{_OUT_REDIRECT})*'
      rf'(?:\s+(?:-|{STDIN_SCRIPT_PATH})(?:\s+[^\s<>|;&()]+)*)?(?:{_OUT_REDIRECT})*'
      r'\s*0?<<<\s*["\']?\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b',
@@ -2163,7 +2163,7 @@ _EVAL_READING_RE = re.compile(r"""\s*["']?\s*(?:\$\(|`)""")
 # A carried command that holds no fetch, no program a pipe could feed and no carrier changes nothing a floor rule
 # can see; a level whose splices are all like that is not read again (`ssh h "ssh h x; …; curl … | jq ."`).
 _CARRIED_MAY_MATTER_RE = re.compile(
-    rf"{_FETCH_HINT_RE.pattern}|{_MAY_NAME_CARRIER_RE.pattern}|(?<![\w.-])(?:{_PIPE_SHELLS_RE}|{_PIPE_INTERPRETERS_RE})"
+    rf"{_FETCH_HINT_RE.pattern}|{_MAY_NAME_CARRIER_RE.pattern}|(?<![\w.-])(?:{_PIPE_SHELLS_RE}|{_PIPE_INTERPRETERS_RE}|{BARE_R_INTERPRETER})"
     r"(?![\w-])", re.IGNORECASE)
 
 

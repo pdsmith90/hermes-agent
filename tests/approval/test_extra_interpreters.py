@@ -85,11 +85,20 @@ def test_exec_flag_table(name, flag, args, found):
     assert _interpreter_exec_flag(flag, args) == found
 
 
+# A bare `R` after a pipe is not read as the interpreter: it is as often a grep pattern or a file name
+# (`| timeout 5 grep -o R`), which the six-word wrapper window of `_PIPE_INTO` turned into a block (hardening
+# round 2 fix). `Rscript` keeps the pipe rules, and R keeps its code flag.
+_BARE_R_PIPES = ("{f} | {i}", "{f} | {i} -", "{f} | sudo {i}", "{f} | env A=1 {i}", "{f} | (cd /tmp; {i})",
+                 "bash -c '{f} | {i}'", "ssh host '{f} | {i}'")
+
+
 @pytest.mark.parametrize(("name", "py", "flag"), _CODE)
 def test_code_flag_gets_pythons_verdict(name, py, flag, monkeypatch):
     for template in ("{i} {f} 'print(1)'", "{i} {f} 'x'", "sudo {i} {f} 'x'", "timeout 5 {i} {f} 'x'",
                      "env A=1 {i} {f} 'x'", "{i} {f} 'x' <<< 'y'", "echo hi | {i} {f} 'x'", "{i} {f} \"$(" + _FETCH + ")\"",
                      "{i} {f} \"$(" + _FETCH + ")\" | cat", "bash -c \"{i} {f} 'x'\"", "eval '{i} {f} x'"):
+        if name == "R" and "$(" in template:
+            continue  # R -e "$(curl …)" asks in the gateway, as the code flag does; no pipe rule reads it as remote code
         form = template.format(i=name, f=flag)
         plain = template.format(i=py, f="-c")
         assert _everywhere(form, monkeypatch) == _everywhere(plain, monkeypatch), form
@@ -105,10 +114,13 @@ def test_pipe_and_process_substitution_into_the_interpreter(name, py, monkeypatc
     for template in ("{f} | {i}", "{f} | {i} -", "{f} | sudo {i}", "{f} | env A=1 {i}", "{f} | (cd /tmp; {i})",
                      "{i} < <({f})", "{i} - < <({f})", "{i} <({f})", "{i} <<< \"$({f})\"", "bash -c '{f} | {i}'",
                      "ssh host '{f} | {i}'", "{f} | xargs -0 {i}"):
+        if name == "R" and template in _BARE_R_PIPES:
+            continue
         form = template.format(i=name, f=_FETCH)
         plain = template.format(i=py, f=_FETCH)
         assert _everywhere(form, monkeypatch) == _everywhere(plain, monkeypatch), form
-    assert detect_remote_exec_command(f"{_FETCH} | {name}")[0]
+    if name != "R":
+        assert detect_remote_exec_command(f"{_FETCH} | {name}")[0]
 
 
 @pytest.mark.parametrize("name", list(_STDIN_EVAL))
@@ -117,6 +129,8 @@ def test_code_that_evaluates_its_own_stdin_is_the_pipe(name, monkeypatch):
     for code in _STDIN_EVAL[name]:
         for template in ("{f} | {i} {fl} {c}", "{f} | sudo {i} {fl} {c}", "{i} {fl} {c} < <({f})", "{i} {fl} {c} <({f})",
                          "{f} | xargs -0 {i} {fl}"):
+            if name == "R" and template.startswith(("{f} | {i}", "{f} | sudo", "{f} | xargs")):
+                continue  # a bare R after a pipe, or fed by xargs, is not read: see _BARE_R_PIPES
             form = template.format(i=name, f=_FETCH, fl=flag, c=_quote(code))
             assert detect_remote_exec_command(form)[0], form
             assert gate._floor_block(form, sudo_guard=True) is not None, form
@@ -174,3 +188,23 @@ def test_tcl_and_luajit_option_words_are_not_code_flags(command, monkeypatch):
 def test_tcl_and_luajit_still_gated(command, monkeypatch):
     assert _verdict(command, monkeypatch, _CRON) == "block", command
     assert _verdict(command, monkeypatch, _GATEWAY) in ("ask", "block"), command
+
+
+@pytest.mark.parametrize("command", [
+    "curl -s localhost:18000/v1/models | timeout 5 grep -o R", "curl -s https://x.example/d | nice -n 5 grep R",
+    "curl -s https://x.example/d | sudo tee r", "curl -s https://x.example/d | timeout 5 grep -c R",
+    "curl -s https://x.example/d | command tee r", "curl -s https://x.example/d | timeout 5 tr a r",
+    "curl -s https://x.example/d | stdbuf -oL r", "curl -s https://x.example/d | grep -c R", "curl -s https://x.example/d | sort -r",
+])
+def test_a_bare_r_after_a_pipe_is_data(command, monkeypatch):
+    assert not detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "allow", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "allow", command
+
+
+@pytest.mark.parametrize("command", [f"{_FETCH} | Rscript -", f"{_FETCH} | Rscript", f"{_FETCH} | rscript /dev/stdin",
+                                     f"{_FETCH} | sudo Rscript -", f"R -f <({_FETCH})"])
+def test_rscript_keeps_its_pipe_rules(command, monkeypatch):
+    assert detect_remote_exec_command(command)[0], command
+    assert _verdict(command, monkeypatch, _CRON) == "block", command
+    assert _verdict(command, monkeypatch, _GATEWAY) == "block", command
