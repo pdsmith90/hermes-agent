@@ -21,6 +21,21 @@ _PROCSUB_RE = re.compile(r"<\s*<\(|(?<![<>])<\(")
 _MAY_FEED_SHELL_RE = re.compile(r"(?<![\w.-])(?:[a-z]*sh|nu|xonsh|elvish|at|batch|source|\.)(?![\w-])", re.IGNORECASE)
 _PRINTER_RE = re.compile(r"\s*(?:\S*/)?['\"]?(?:echo|printf)\b", re.IGNORECASE)
 _REDIRECT_WORD_RE = re.compile(r"\d*[<>]+&?\d*")
+# Invocation options whose value is the next word, so it is not the script (`sh -o posix`, `bash --rcfile f`):
+# bash(1) and `bash --help` (5.3); dash(1), zsh(1) and zshoptions(1), ksh93(1), mksh(1), yash and fish(1) from their
+# manuals. A bundle with o or O (`-eo posix`, `-xO extglob`) takes one too where that shell's -o / -O does.
+# The csh family, nu, xonsh and elvish are not listed: they keep the plain first-word rule.
+_SH_VALUED = frozenset({"-o", "+o"})
+_BASH_VALUED = _SH_VALUED | {"-O", "+O", "--rcfile", "--init-file"}
+_SHELL_VALUED_OPTIONS = {
+    **dict.fromkeys(("bash", "rbash", "sh", "osh", "ysh"), _BASH_VALUED),  # sh: bash on many systems
+    **dict.fromkeys(("dash", "ash", "hush", "posh", "yash", "pdksh", "oksh", "loksh"), _SH_VALUED),
+    "zsh": _SH_VALUED | {"--emulate"},
+    "ksh": _SH_VALUED | {"-R"},
+    **dict.fromkeys(("mksh", "lksh"), _SH_VALUED | {"-T"}),
+    "fish": frozenset({"-o", "-C", "-d", "--init-command", "--debug", "--debug-output", "--profile",
+                       "--profile-startup", "--features"}),
+}
 
 
 def _decode(text: str) -> str:
@@ -66,8 +81,31 @@ def _reads_stdin_program(argv: list[str]) -> bool:
     if name not in _SHELL_NAMES:
         return False
     found, _ = _bash_exec_payload(argv[1:])
-    words = [word for word in argv[1:] if not word.startswith(("-", "+")) and not _REDIRECT_WORD_RE.fullmatch(word)]
-    return not found and (not words or words[0] in _STDIN_PATHS)
+    word = _script_word(argv)
+    return not found and (word is None or argv[word] in _STDIN_PATHS)
+
+
+def _script_word(argv: list[str]) -> int | None:
+    """Index of the first word after ``argv[0]`` that is not an option, an option's value
+    (_SHELL_VALUED_OPTIONS) or a redirection: the script the shell runs. :func:`_decisive_prefix` relies on
+    this walk deciding each index from the words before it."""
+    from approval.detection.patterns import _BASH_SHORT_OPTION_LETTERS, _deobfuscate_shell_word_for_detection
+
+    name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() if argv else ""
+    valued = _SHELL_VALUED_OPTIONS.get(name, frozenset())
+    index = 1
+    while index < len(argv):
+        word = argv[index]
+        if not word.startswith(("-", "+")):
+            if not _REDIRECT_WORD_RE.fullmatch(word):
+                return index
+            index += 1
+            continue
+        letters = set(word[1:])
+        takes_value = word in valued or (word[1:2] not in ("-", "") and letters <= _BASH_SHORT_OPTION_LETTERS
+                                         and any(f"-{letter}" in valued for letter in letters & {"o", "O"}))
+        index += 2 if takes_value else 1
+    return None
 
 
 def literal_stdin_programs(command: str):
@@ -221,19 +259,15 @@ class _PrefixTokens:
 
 def _decisive_prefix(tokens: list[str]) -> int | None:
     """A length n where ``_reads_stdin_program`` of any list starting with ``tokens[:n]`` is that of
-    ``tokens[:n]``, or None while *tokens* is too short to tell. It reads ``argv[0]``, ``argv[1]``, the first
-    word (not an option, not a redirection), and ``_bash_exec_payload``'s option walk, which stops at or
-    before the first non-option that does not follow an option (only an option consumes the next word)."""
-    word = stop = None
-    for index in range(1, len(tokens)):
-        plain = not tokens[index].startswith(("-", "+"))
-        if word is None and plain and not _REDIRECT_WORD_RE.fullmatch(tokens[index]):
-            word = index
-        if stop is None and plain and (index == 1 or not tokens[index - 1].startswith(("-", "+"))):
-            stop = index
-        if word is not None and stop is not None:
-            return max(word, stop) + 1
-    return None
+    ``tokens[:n]``, or None while *tokens* is too short to tell. It reads ``argv[0]``, ``argv[1]``, the script
+    word (:func:`_script_word`, the same walk, so each index it finds is fixed by the words before it), and
+    ``_bash_exec_payload``'s option walk, which stops at or before the first non-option that does not follow
+    an option (only an option consumes the next word)."""
+    stop = next((index for index in range(1, len(tokens)) if not tokens[index].startswith(("-", "+"))
+                 and (index == 1 or not tokens[index - 1].startswith(("-", "+")))), None)
+    if stop is None or (word := _script_word(tokens)) is None:
+        return None
+    return max(word, stop) + 1
 
 
 def _closing_parens(text: str) -> dict[int, int]:

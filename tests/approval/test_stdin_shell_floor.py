@@ -108,3 +108,69 @@ def test_gate_refuses_without_asking(monkeypatch, platform_env, command):
     monkeypatch.setattr(gate, "_human_decision", no_prompt)
     result = gate.check_all_command_guards(command, "local")
     assert result["approved"] is False and result.get("hardline")
+
+
+# Fix review 5 S2: an option's value is not the script word (`sh -o posix` still runs its stdin).
+_OPTION_VALUE_READS_STDIN = [
+    "echo reboot | sh -o posix",
+    "echo reboot | sh +o posix",
+    "echo reboot | sh -eo posix",
+    "echo reboot | bash -O extglob",
+    "echo reboot | bash --rcfile /dev/null",
+    "echo reboot | bash --init-file /dev/null",
+    "echo reboot | zsh -o shwordsplit",
+    "echo reboot | dash -o posix",
+    "sh -o posix < <(echo reboot)",
+    "sh -o posix <(echo reboot)",
+    "bash --rcfile /dev/null <(echo reboot)",
+]
+_OPTION_VALUE_THEN_SCRIPT = [
+    "sh -o posix script.sh",
+    "bash --rcfile f script.sh",
+    "echo reboot | sh -o posix script.sh",
+    "echo reboot | bash --rcfile f script.sh",
+    "echo reboot | bash -O extglob install.sh",
+]
+
+
+@pytest.mark.parametrize("command", _OPTION_VALUE_READS_STDIN)
+def test_an_options_value_is_not_the_script_word(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot"), command
+
+
+@pytest.mark.parametrize("command", _OPTION_VALUE_THEN_SCRIPT)
+def test_a_script_after_an_options_value_still_makes_stdin_data(command):
+    assert not detect_hardline_command(command)[0], command
+
+
+@pytest.mark.parametrize("argv, reads", [
+    (["sh", "-o", "posix"], True),
+    (["sh", "-o", "posix", "script.sh"], False),
+    (["bash", "--rcfile", "f", "script.sh"], False),
+    (["bash", "-xO", "extglob"], True),
+    (["zsh", "--emulate", "sh"], True),
+    (["ksh", "-R", "db"], True),
+    (["mksh", "-T", "-"], True),
+    (["fish", "-C", "x"], True),
+    # No such valued option there: the word stays the script.
+    (["bash", "-C", "x.sh"], False),
+    (["dash", "-O", "x.sh"], False),
+    (["csh", "-o", "x"], False),
+])
+def test_the_shell_families_valued_options(argv, reads):
+    from approval.detection.literal_stdin import _decisive_prefix, _reads_stdin_program
+
+    assert _reads_stdin_program(argv) is reads
+    cut = _decisive_prefix(argv)
+    for extension in ([], ["x"], ["-o", "y"], ["/dev/stdin"]):
+        if cut is not None:
+            assert _reads_stdin_program(argv[:cut]) is _reads_stdin_program(argv + extension)
+
+
+@pytest.mark.parametrize("platform_env", [
+    {"HERMES_CRON_SESSION": "1"},
+    {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"},
+])
+@pytest.mark.parametrize("command", ["sudo -l reboot | sh -o posix", "echo reboot | sh -o posix"])
+def test_gate_refuses_an_options_value_case_without_asking(monkeypatch, platform_env, command):
+    test_gate_refuses_without_asking(monkeypatch, platform_env, command)

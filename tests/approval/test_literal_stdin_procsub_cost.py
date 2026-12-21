@@ -85,7 +85,7 @@ _PRINTING_YIELDS = [
     ("sh '<(echo a)", []),
     ("sh x\x0b<(echo y)", []),  # str.strip drops \x0b, shlex reads it as part of a word
     ("sh '' <(echo a)", []),
-    ("bash -o pipefail <(echo a)", []),
+    ("bash -o pipefail <(echo a)", ["a"]),  # fix round 6: pipefail is -o's value, so <(…) is the script
     ("bash -c x <(echo a)", []),
     ("cat >< <(echo a)", []),
 ]
