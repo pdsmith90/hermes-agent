@@ -1076,3 +1076,48 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+# ── known leftover (item 36, widened by fix review 5 S3 and accepted on 2026-12-20): on platform cron an
+# identical call whose throttled failures reach 5 before its real ones is refused with the steer from then on,
+# and nothing stops the turn when same_tool_failure_halt cannot fire. These pin the tip's behaviour so a fix
+# shows up as a deliberate change; pds blocks both loops. ──
+def _known_leftover_loop(tool, side_every=None, calls=60):
+    """Offer *calls* turns of the same call on cron: 5 throttled failures, then real ones; every
+    *side_every*-th turn is instead a successful call of the same tool with other args. Return how many of the
+    loop's own calls ran and the actions of the refused ones."""
+    controller = _guarded("cron")
+    ran, refused = 0, []
+    for n in range(1, calls + 1):
+        if side_every and n % side_every == 0:
+            other = {"path": f"b{n}"}
+            assert controller.before_call(tool, other).allows_execution
+            controller.after_call(tool, other, json.dumps({"content": f"ok {n}"}), failed=False)
+            controller.observe_call(tool, other, json.dumps({"content": f"ok {n}"}), failed=False)
+            continue
+        decision = controller.before_call(tool, _SAME)
+        if not decision.allows_execution:
+            refused.append((decision.action, decision.code))
+            assert not decision.should_halt
+            continue
+        _ran(controller, tool, _SAME, _throttled(n) if ran < 5 else _real(n))
+        ran += 1
+    assert controller.halt_decision is None
+    return ran, refused
+
+
+def test_known_leftover_cron_steers_a_tolerant_tool_without_end_after_five_throttled_failures():
+    # web_extract: 5 throttled failures run, then every retry is steered for the rest of the 60 calls
+    # (pds blocks at call 11).
+    ran, refused = _known_leftover_loop("web_extract")
+    assert ran == 5 and len(refused) == 55
+    assert set(refused) == {("steer", "repeated_exact_failure_steer")}
+
+
+def test_known_leftover_cron_steers_without_end_when_same_tool_successes_come_between():
+    # read_file with args A: 5 throttled failures, then real ones; read_file with args B succeeds every 3rd
+    # call, which clears the tool's throttled repeats, so same_tool_failure_halt never fires and A is steered
+    # for the rest of the 60 calls (pds blocks at call 16).
+    ran, refused = _known_leftover_loop("read_file", side_every=3)
+    assert ran == 5 and len(refused) == 35
+    assert set(refused) == {("steer", "repeated_exact_failure_steer")}
