@@ -41,6 +41,11 @@ _REDIRECT_RE = re.compile(r"(?:&(?P<both>>)|(?<![\w$])(?P<fd>\d+)>|(?<![<>&])>)>
 _PLAIN_WORD_RE = re.compile(r"[\w./~-]+")
 # A shell option that may be -n (noexec): only then does the flow reading look for a shell that runs nothing.
 _NOEXEC_RE = re.compile(r"(?<!\S)-[A-Za-z]*n|noexec")
+# The shells whose -n reads the commands and runs none, checked against each one's manual or source (fix review
+# MF1): bash and sh, the ash, ksh and csh families, posh, yash, zsh, busybox hush, osh / ysh and fish. Not nu (its
+# -n is --no-config-file), elvish (no -n) or xonsh (-n is --no-execute only in recent releases).
+_NOEXEC_SHELLS = frozenset({"bash", "rbash", "sh", "dash", "ash", "ksh", "mksh", "lksh", "pdksh", "oksh", "loksh",
+                            "posh", "yash", "zsh", "hush", "osh", "ysh", "fish", "csh", "tcsh"})
 # Reserved words a stage may start with before its command (`if sudo -l reboot | sh; then`, `do … | sh`).
 _RESERVED_LEAD_RE = re.compile(r"\s*(?:(?:if|then|elif|else|do|while|until|!)\s+)+")
 # Over-deep code is recorded only when it may hold a listing (a sudo word and a list flag).
@@ -563,12 +568,12 @@ def _flowed(command: str, evals: int) -> str:
 
 
 def _parsed_only(command: str, starts: list[int], at: int, name: str) -> bool:
-    """Whether the file word *name* at offset *at* is read by a shell that runs none of it: one with ``-n`` /
-    ``-o noexec`` among its options, none of them interactive (an interactive shell ignores ``-n``), and no
-    ``-c`` string, whose script or stdin the word is (``bash -n f``, ``sh -n < f``)."""
-    from approval.detection.literal_stdin import _interactive, _script_word
+    """Whether the file word *name* at offset *at* is read by a shell that runs none of it: one whose ``-n`` is
+    noexec (``_NOEXEC_SHELLS``), with no ``-c`` string, whose script or stdin the word is (``bash -n f``, ``sh
+    -n < f``), and whose options only set noexec (:func:`_noexec_only`)."""
+    from approval.detection.literal_stdin import _script_word
     from approval.detection.patterns import (
-        _SHELL_NAMES, _deobfuscate_shell_word_for_detection, _shell_command_segment, _shell_segment_tokens)
+        _deobfuscate_shell_word_for_detection, _shell_command_segment, _shell_segment_tokens)
     from approval.detection.stdin_programs import _bash_exec_payload
     from approval.detection.wrappers import _wrapper_prefix_end
 
@@ -577,15 +582,30 @@ def _parsed_only(command: str, starts: list[int], at: int, name: str) -> bool:
         return False
     segment = _shell_command_segment(command, starts[index])
     argv = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
-    if not argv or re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() not in _SHELL_NAMES:
+    if not argv or re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(argv[0]))[-1].lower() not in _NOEXEC_SHELLS:
         return False
     word = _script_word(argv, rcfile=False)
     if word is None or _deobfuscate_shell_word_for_detection(argv[word]) != name or _bash_exec_payload(argv[1:])[0]:
         return False
-    options = argv[1:word]
-    noexec = any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", option) for option in options) or any(
-        option == "-o" and value == "noexec" for option, value in itertools.pairwise(options))
-    return noexec and not _interactive(argv) and not any(option.startswith("+") for option in options)
+    return _noexec_only(argv[1:word])
+
+
+def _noexec_only(options: list[str]) -> bool:
+    """Whether shell *options* set noexec and nothing that may run the script after all: each one is a ``-n``
+    bundle that may add only ``-v`` / ``-x`` / ``-e`` / ``-u``, ``-o noexec``, ``--`` or a redirection (fix review
+    MF1). Any other option fails closed: a ``+`` option (``+n``, ``+o noexec``), a long option (zsh and yash
+    ``--exec``), another ``-o`` name (zsh and yash ``-o exec``) and ``-i`` (an interactive shell ignores ``-n``)."""
+    noexec, words = False, iter(options)
+    for option in words:
+        if re.fullmatch(r"-[nvxeu]+", option):
+            noexec = noexec or "n" in option
+        elif option == "-o" and next(words, None) == "noexec":
+            noexec = True
+        elif re.fullmatch(r"[<>&|]+", option):
+            next(words, None)  # the redirection's word
+        elif option != "--":
+            return False
+    return noexec
 
 
 def _variable_flows(command: str, evals: int):

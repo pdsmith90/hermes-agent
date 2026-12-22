@@ -175,6 +175,15 @@ _EXECUTED = [
     "bash <<< $(sudo -l reboot)",
     'x=$(sudo -l reboot); sh <<< "$x"',
     "sudo -l reboot | csh -s x",
+    # -n is not "run nothing" in every shell, and a later option can turn execution back on (fix review MF1).
+    "sudo -l reboot > out; nu -n out",
+    "sudo -l reboot > out; xonsh -n out",
+    "sudo -l reboot > out; elvish -n out",
+    "sudo -l reboot > out; zsh -n -o exec out",
+    "sudo -l reboot > out; zsh -n --exec out",
+    "sudo -l reboot > out; zsh -n +n out",
+    "sudo -l reboot > out; yash -n -o exec out",
+    "sudo -l reboot > out; bash -n +o noexec out",
 ]
 
 _LITERAL_EXECUTED = [
@@ -244,6 +253,19 @@ _DATA = [
     "sudo -l reboot > out; bash -n out",
     "sudo -l reboot > out; sh -n out",
     "sudo -n -l reboot | tee /tmp/can; sh -n /tmp/can",
+    # -n is noexec in each of these shells (fix review MF1: their manuals or sources).
+    "sudo -l reboot > out; bash -n -- out",
+    "sudo -l reboot > out; bash -nv out",
+    "sudo -l reboot > out; env bash -n out",
+    "sudo -l reboot > out; sh -n < out",
+    "sudo -l reboot > out; bash -o noexec out",
+    "sudo -l reboot > out; dash -n out",
+    "sudo -l reboot > out; zsh -n out",
+    "sudo -l reboot > out; ksh -n out",
+    "sudo -l reboot > out; tcsh -n out",
+    "sudo -l reboot > out; fish -n out",
+    "sudo -l reboot > out; osh -n out",
+    "sudo -l reboot > out; hush -n out",
     # Many listings stored or printed, nothing run (review S1), and data one step from an S4 runner.
     "".join(f"x{i}=$(sudo -l reboot); echo $x{i}; " for i in range(100)),
     "".join(f"sudo -l reboot > f{i}; cat f{i}; " for i in range(100)),
