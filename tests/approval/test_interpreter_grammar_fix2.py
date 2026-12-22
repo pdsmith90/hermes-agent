@@ -48,3 +48,24 @@ _R_CMD_LINE = [
 @pytest.mark.parametrize(("command", "expected"), _R_CMD_LINE)
 def test_r_cmd_launcher_stays_on_its_line(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# FSF5: `R CMD BATCH [options] FILE` runs `R -f FILE`, so a stdin word there runs the fetched text.
+_R_BATCH = [
+    (f"{_FETCH} | R CMD BATCH -", _REMOTE),
+    (f"{_FETCH} | R CMD BATCH /dev/stdin", _REMOTE),
+    (f"{_FETCH} | R CMD BATCH /dev/fd/0", _REMOTE),
+    (f"{_FETCH} | R CMD BATCH --no-save -", _REMOTE),
+    (f"{_FETCH} | R --vanilla CMD BATCH /dev/stdin out.Rout", _REMOTE),
+    (f"{_FETCH} | sudo R CMD BATCH -", _REMOTE),
+    (f"{_FETCH} | R -f -", _REMOTE),
+    (f"{_FETCH} | R CMD BATCH x.R", _ALLOW),
+    (f"{_FETCH} | R CMD BATCH x.R -", _ALLOW),
+    (f"{_FETCH} | R --vanilla CMD BATCH x.R", _ALLOW),
+    (f"{_FETCH} | R CMD check pkg", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _R_BATCH)
+def test_r_cmd_batch_reads_a_stdin_word(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

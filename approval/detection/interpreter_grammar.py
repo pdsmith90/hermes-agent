@@ -312,9 +312,12 @@ class GrammarPipeMatcher:
             sink = sink_re.match(located, operator.end())
             if sink is None:
                 continue
-            name = _program_name(text[sink.start("name"):sink.end("name")])
-            family = _interpreter_family(name)
+            word = text[sink.start("name"):sink.end("name")]
+            family = _interpreter_family(name := _program_name(word))
             if family not in GRAMMAR_FAMILIES:
+                # `R CMD BATCH [options] FILE` runs `R -f FILE`: a stdin word there runs the fetched text (FSF5).
+                if _is_stdin_word(word) and _R_BATCH_TAIL_RE.search(located, operator.end(), sink.start("name")):
+                    return _SpanMatch(operator.start(), sink.end())
                 continue
             values, _, stdin_procsub, replaced = _command_argv(text, sink.start("name"))
             reading = interpreter_reading(family, name, values)
@@ -324,6 +327,8 @@ class GrammarPipeMatcher:
 
 
 _SINK_RES: dict = {}
+# The end of the launcher words before a sink: `R … CMD BATCH` and its options (pipe_launchers._r_cmd_launcher_re).
+_R_BATCH_TAIL_RE = re.compile(r"(?<![^\s'\"])CMD\s++BATCH(?:\s++-\S++)*+\s++\Z", re.IGNORECASE)
 
 
 def _sink_re(wrappers: str, path_prefix: str) -> "re.Pattern[str]":
