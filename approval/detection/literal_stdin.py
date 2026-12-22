@@ -7,6 +7,7 @@ command), :func:`literal_stdin_programs` yields it so the hardline floor reads i
 Text computed at run time stays out of reach. Heuristic hardening, not a security boundary.
 """
 
+import bisect
 import itertools
 import re
 
@@ -115,20 +116,18 @@ def _payload_reads_stdin(payload: str, depth: int) -> bool:
     """Whether a command of *payload* that heads its pipeline (the shell's own stdin reaches it) runs stdin. A
     head that shlex cannot split (bash still may: `sh -s "$(printf '"')"`) counts as reading it when it names a
     program that may (fail closed)."""
-    from approval.detection.patterns import _shell_segment_tokens
-
     spans = _pipeline_spans(payload)
-    for index, span in enumerate(spans):
-        if span is None or (index and spans[index - 1] is not None):
-            continue
-        stage = payload[span[0]:span[1]]
-        body, tokens = _payload_head(stage, arm=payload.startswith((";;", ";&"), max(span[0] - 2, 0)))
-        if tokens is None:
-            if _MAY_FEED_SHELL_RE.search(stage):
-                return True
-        elif _reads_stdin_program(tokens, True, depth) or _env_reads_stdin(body):
-            return True
-    return False
+    return any(span is not None and not (index and spans[index - 1] is not None)
+               and _head_reads_stdin(payload, span, depth) for index, span in enumerate(spans))
+
+
+def _head_reads_stdin(text: str, span: tuple[int, int], depth: int) -> bool:
+    """Whether the pipeline head at *span* of *text* runs its stdin (:func:`_payload_reads_stdin`)."""
+    stage = text[span[0]:span[1]]
+    body, tokens = _payload_head(stage, arm=text.startswith((";;", ";&"), max(span[0] - 2, 0)))
+    if tokens is None:
+        return bool(_MAY_FEED_SHELL_RE.search(stage))
+    return _reads_stdin_program(tokens, True, depth) or _env_reads_stdin(body)
 
 
 # What may open a payload's pipeline head before its program: a subshell or group, the compound keywords, and a
@@ -238,17 +237,87 @@ def literal_stdin_programs(command: str):
 
     if not _MAY_FEED_SHELL_RE.search(command):
         return
-    stages = _pipeline_stages(command)
-    for left, right in itertools.pairwise(stages):
-        if left is not None and right is not None and _MAY_FEED_SHELL_RE.search(right) \
-                and _PRINTER_RE.search(left) and not _expands(left) \
-                and reads_stdin_stage(right) and (text := _printed(argv(left))):
+    spans = _pipeline_spans(command)
+    stages = [None if span is None else command[span[0]:span[1]] for span in spans]
+    groups = None
+    for (left, right), (_, right_span) in zip(itertools.pairwise(stages), itertools.pairwise(spans)):
+        if left is None or right is None or not _PRINTER_RE.search(left) or _expands(left):
+            continue
+        if not (_MAY_FEED_SHELL_RE.search(right) and reads_stdin_stage(right)):
+            if not _GROUP_OPEN_RE.match(right):
+                continue
+            groups = _GroupHeads(command, spans) if groups is None else groups
+            if not groups.feeds(right_span):
+                continue
+        if text := _printed(argv(left)):
             yield text
     for stage in stages:
         if stage is None or "<" not in stage or _expands(stage):
             continue
         for reading in filter(None, (stage, fd_stdin_stage(stage))):
             yield from _redirected_stdin_texts(reading, argv)
+
+
+# A compound command that a pipe feeds as a whole: a subshell, a brace group or a case (not `((`, arithmetic).
+_GROUP_OPEN_RE = re.compile(r"\s*+(?:\((?!\()|\{(?=\s)|case(?=\s))")
+_GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac)(?=[\s;&|()]|\Z)")
+
+
+class _GroupHeads:
+    """Whether a subshell, brace group or case of *command* that a pipe feeds runs a program that reads the
+    group's stdin. The stage split cuts ``| (cd /tmp && sh)`` and ``| { cd /tmp && sh; }`` into stages the pipe
+    does not join, though every pipeline head in the group reads what the pipe feeds (item 29). Each head is read
+    once, as a ``-c`` payload's head is, and each group's ends are found in one pass, so nested groups cost what
+    one does."""
+
+    def __init__(self, command: str, spans: list):
+        self.command, self.ends = command, _group_ends(command)
+        self.starts, reads = [], []
+        for index, span in enumerate(spans):
+            if span is not None and (index == 0 or spans[index - 1] is None):
+                self.starts.append(span[0])
+                reads.append(_head_reads_stdin(command, span, 1))
+        self.counts = list(itertools.accumulate(reads, initial=0))
+
+    def feeds(self, span: tuple[int, int]) -> bool:
+        if not _GROUP_OPEN_RE.match(self.command, span[0]):
+            return False
+        first = len(self.command) - len(self.command[span[0]:].lstrip())
+        end = self.ends.get(first)
+        if end is None:
+            return False
+        if _head_reads_stdin(self.command, (first, span[1]), 1):  # the group's first stage
+            return True
+        low, high = bisect.bisect_right(self.starts, first), bisect.bisect_left(self.starts, end)
+        return self.counts[high] > self.counts[low]
+
+
+def _group_ends(command: str) -> dict[int, int]:
+    """Offset of each ``(``, ``{`` and ``case`` of *command* -> the end of the ``)``, ``}`` or ``esac`` that
+    closes it, in one pass. Quotes and substitutions are skipped; a case pattern's ``)`` closes nothing."""
+    from approval.detection.parser_budget import _scan_shell
+
+    opened: list[tuple[int, str]] = []
+    ends: dict[int, int] = {}
+    word_start = True
+    for kind, i, j, quote in _scan_shell(command, subst="uq", comments=True):
+        char = command[i] if kind == "char" and quote is None else ""
+        if char and char in " \t\n;&|()":
+            if char == "(":
+                opened.append((i, ")"))
+            elif char == ")" and opened and opened[-1][1] == ")":
+                ends[opened.pop()[0]] = j
+            word_start = True
+            continue
+        word = _GROUP_WORD_RE.match(command, i) if char and word_start else None
+        word_start = False
+        if word is None:
+            continue
+        if word.group() in ("{", "case"):
+            opened.append((i, "}" if word.group() == "{" else "esac"))
+        elif opened and opened[-1][1] == word.group():
+            ends[opened.pop()[0]] = word.end()
+    return ends
 
 
 def _redirected_stdin_texts(stage: str, argv):
@@ -273,14 +342,12 @@ def _redirected_stdin_texts(stage: str, argv):
 
 
 def reads_stdin_stage(segment: str, rcfile: bool = True) -> bool:
-    """:func:`_reads_stdin_program` for the command *segment* (wrappers peeled), or a stdin startup file named
-    by an assignment before it (:func:`_env_reads_stdin`)."""
-    from approval.detection.patterns import _shell_segment_tokens
-    from approval.detection.wrappers import _wrapper_prefix_end
-
-    segment = segment.strip()
-    argv = _shell_segment_tokens(segment, _wrapper_prefix_end(segment, 0)) or []
-    return _reads_stdin_program(argv, rcfile) or _env_reads_stdin(segment)
+    """:func:`_reads_stdin_program` for the head of the command *segment*, read as a payload's head is
+    (:func:`_payload_head`: past a subshell or group opener, wrappers peeled, output redirections dropped, so
+    ``| sh 2>&1`` and ``| (sh)`` read stdin; item 29), or a stdin startup file named by an assignment before it
+    (:func:`_env_reads_stdin`)."""
+    body, argv = _payload_head(segment)
+    return _reads_stdin_program(argv or [], rcfile) or _env_reads_stdin(body)
 
 
 def _env_reads_stdin(segment: str) -> bool:

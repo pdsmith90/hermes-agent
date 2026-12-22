@@ -260,3 +260,46 @@ _PAYLOAD_HEADS = [
 @pytest.mark.parametrize(("command", "expected"), _PAYLOAD_HEADS)
 def test_more_payload_heads(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# Item 29: the top-level literal-stdin check reads the head after a pipe as a -c payload's head is read.
+_TOP_LEVEL_HEADS = [
+    ("echo reboot | sh 2>&1", _HARDLINE),
+    ("echo reboot | sh >/dev/null", _HARDLINE),
+    ("echo reboot | sh 2>/dev/null", _HARDLINE),
+    ("echo reboot | sh >/dev/null 2>&1", _HARDLINE),
+    ("echo reboot | (sh)", _HARDLINE),
+    ("echo reboot | ( sh )", _HARDLINE),
+    ("echo reboot | (bash)", _HARDLINE),
+    ("echo reboot | { sh; }", _HARDLINE),
+    ("echo reboot | (sh) 2>&1", _HARDLINE),
+    ("printf 'reboot\\n' | ( ( sh ) )", _HARDLINE),
+    ("echo reboot | (cd /tmp && sh)", _HARDLINE),
+    ("echo reboot | (cd /tmp; sh)", _HARDLINE),
+    ("echo reboot | { cd /tmp && sh; }", _HARDLINE),
+    ("echo reboot | sh 0</dev/stdin", _HARDLINE),
+    ("echo reboot | case x in x) sh;; esac", _HARDLINE),
+    ("echo reboot | case x in y) true;; x) sh;; esac", _HARDLINE),
+    ("echo reboot | sh", _HARDLINE),
+    ("echo reboot | sh < /dev/stdin", _HARDLINE),
+    ("echo reboot | sh x.sh 2>/dev/null", _ALLOW),
+    ("echo reboot | sh < in.txt", _ALLOW),
+    ("echo reboot | sh 0<in.txt", _ALLOW),
+    ("echo reboot | (grep x)", _ALLOW),
+    ("echo reboot | cat > out.txt", _ALLOW),
+    ("echo reboot | (cd /tmp && sh x.sh)", _ALLOW),
+    ("echo reboot | case x in x) sh x.sh;; esac", _ALLOW),
+    ("echo reboot | (cd /tmp); sh", _ALLOW),
+    ("echo reboot | (cd /tmp) && sh", _ALLOW),
+    ("echo reboot | cd /tmp && (sh)", _ALLOW),
+    ("echo reboot | { cat; } > out.txt", _ALLOW),
+    ("echo reboot | ( sh x.sh ) 2>&1", _ALLOW),
+    ("sudo -l reboot | sh 2>/dev/null", _HARDLINE),
+    ("echo ls | (sh)", _ALLOW),
+    ("echo ls | sh 2>&1", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _TOP_LEVEL_HEADS)
+def test_top_level_stdin_heads(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
