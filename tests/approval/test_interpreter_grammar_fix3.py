@@ -88,3 +88,22 @@ _INTEGER_NAMES = [
 @pytest.mark.parametrize(("command", "expected"), _INTEGER_NAMES)
 def test_an_integer_list_is_one_of_an_integer_name(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2SF2 positions: a list after `function NAME {`, `time` or `time -p` is at an assignment position.
+_PREFIXED_POSITIONS = [
+    (f"function f {{ arr=($({_FETCH})); }}", _ALLOW),
+    (f"function f {{ local -a ids=( $({_FETCH}) ); }}; f", _ALLOW),
+    (f"function g() {{ arr=($({_FETCH})); }}", _ALLOW),
+    (f"time arr=($({_FETCH}))", _ALLOW),
+    (f"time -p arr=($({_FETCH}))", _ALLOW),
+    (f"time -p declare -a arr=($({_FETCH}))", _ALLOW),
+    (f"time (( x=( $({_FETCH}) ) ))", _REMOTE),
+    (f"function f {{ (( x=( $({_FETCH}) ) )); }}", _REMOTE),
+    (f"time echo arr=($({_FETCH}))", _REMOTE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _PREFIXED_POSITIONS)
+def test_a_list_after_time_or_function_is_at_an_assignment_position(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

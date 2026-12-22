@@ -503,6 +503,9 @@ def _expanded_words(text: str, words: list) -> list[str]:
 # declaration or an earlier one of that name, not any `-i`) evaluates each element (fix-2 review F2SF2).
 _DECLARATIONS = frozenset({"declare", "local", "typeset", "readonly", "export"})
 _COMMAND_START_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
+# Words after which a command still starts once their own words are read: `time` and its options (`time -p
+# arr=(…)`), and `function` with the function's name (`function f { arr=(…); }`; fix-2 review F2SF2).
+_POSITION_PREFIXES = {"time": "time", "function": "name"}
 _ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*+(?:\[[^\]]*+\])?\+?=")
 _LIST_OPEN_RE = re.compile(r"[A-Za-z_]\w*+\+?=")
 _CLOSERS = {"(": ")", "[": "]"}
@@ -517,8 +520,9 @@ class _Frame:
 
     def __init__(self, kind: str, opened: int, opener: str = "", mode: str = "start", assoc: bool = False):
         self.kind, self.opened, self.opener, self.depth = kind, opened, opener, 1
-        # mode: "start" (only assignments so far), "decl" (a declaration and its options), "other" (a command
-        # word); for an arith frame, whether it is a command (`((`, `[[`) or part of a word (`$[`).
+        # mode: "start" (only assignments so far), "decl" (a declaration and its options), "time" (after `time`
+        # and its options), "name" (after `function`), "other" (a command word); for an arith frame, whether it
+        # is a command (`((`, `[[`) or part of a word (`$[`).
         self.mode, self.integer, self.assoc = mode, False, assoc
         self.word: int | None = None  # where the current word starts
         self.plain, self.redirect = True, False  # the word is unquoted plain text; it is a redirection's target
@@ -621,7 +625,7 @@ class _ListScan:
         word = self.text[frame.word:i] if frame.word is not None else ""
         if not word and self.text.startswith("(", i + 1):
             frames.append(_Frame("arith", i, "(", "command"))
-        elif word and frame.plain and frame.mode in ("start", "decl") and _LIST_OPEN_RE.fullmatch(word):
+        elif word and frame.plain and frame.mode in ("start", "decl", "time") and _LIST_OPEN_RE.fullmatch(word):
             integer = frame.integer or word.rstrip("+=") in self.integer_names
             assoc = frame.assoc or word.rstrip("+=") in self.assoc_names
             frames.append(_Frame("integer" if integer else "array", i, assoc=assoc))
@@ -635,9 +639,15 @@ class _ListScan:
         word, frame.word, frame.plain = self.text[frame.word:i], None, True
         if frame.redirect:
             frame.redirect = False
-        elif frame.mode == "start":
+        elif frame.mode in ("start", "time", "name"):
+            if frame.mode == "name" or (frame.mode == "time" and word[:1] == "-"):
+                frame.mode = "time" if frame.mode == "time" else "start"  # `function NAME`, `time -p`
+                return
+            frame.mode = "start"
             if word in _DECLARATIONS:
                 frame.mode, frame.integer, frame.assoc = "decl", False, False
+            elif word in _POSITION_PREFIXES:
+                frame.mode = _POSITION_PREFIXES[word]
             elif word not in _COMMAND_START_WORDS and not _ASSIGNMENT_WORD_RE.match(word):
                 frame.mode = "other"
         elif frame.mode == "decl" and word[:1] in "-+" and word[1:].isalpha():
