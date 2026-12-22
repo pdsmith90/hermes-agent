@@ -384,40 +384,179 @@ class FetchSubstitutionCommandMatcher:
     def search(self, text: str):
         if not _FETCH_WORD_RE.search(text):
             return None
-        regions = None
+        lists = None
         for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
-                regions = _array_regions(text) if regions is None else regions
-                if not _in_array_list(regions, start):
+                if "=(" not in text:  # no list can hold it
+                    return _SpanMatch(start, end)
+                lists = _ListScan(text) if lists is None else lists
+                if not _in_array_list(lists.regions, start):
                     return _SpanMatch(start, end)
         return None
 
 
-# `NAME=(` / `NAME+=(` (also after declare, local, typeset or readonly): bash stores the words of the list and runs
-# none of them (`ids=($(curl … | jq -r '.[].id'))`); the word walk reads its `(` as a subshell (review MF2).
-_ARRAY_OPEN_RE = re.compile(r"(?<![^\s;&|(){}])[A-Za-z_]\w*+\+?=\Z")
+# `NAME=(` / `NAME+=(` at a simple command's assignment position (also after declare, local, typeset, readonly or
+# export and their options): bash stores the words of the list and runs none of them (`ids=($(curl … | jq -r
+# '.[].id'))`); the word walk reads its `(` as a subshell (review MF2). Anywhere else the `(` is no list: in
+# `(( x=( … ) ))`, `for ((`, `$[ … ]` and `[[ … ]]` it groups arithmetic, so the fetched text is evaluated, and an
+# array subscript in it runs (fix review FMF1). A declaration with the integer attribute evaluates each element.
+_DECLARATIONS = frozenset({"declare", "local", "typeset", "readonly", "export"})
+_COMMAND_START_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
+_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*+(?:\[[^\]]*+\])?\+?=")
+_LIST_OPEN_RE = re.compile(r"[A-Za-z_]\w*+\+?=")
+_CLOSERS = {"(": ")", "[": "]"}
 
 
-def _array_regions(text: str, start: int = 0, end: int | None = None, regions: list | None = None) -> list:
-    """``(open, close, is_array)`` for each array list and each ``$(…)`` / backtick body in *text*, found with
-    the quote state of a real scan (a ``NAME=(`` inside quotes is no list)."""
-    from approval.detection.parser_budget import _scan_shell
+class _Frame:
+    """One level of :class:`_ListScan`: ``list`` (commands), ``array`` (a list stored as data), ``integer`` (a
+    list whose elements are arithmetic), ``sub`` (an indexed subscript in a list) or ``arith`` (``((…))``,
+    ``$[…]``, ``[[…]]``: no list in it is data), with the current word of a list frame and its command's state."""
 
-    regions = [] if regions is None else regions
-    opened: list[int | None] = []
-    for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
-        if kind == "subst":  # `$(…)` or a backtick (no `${…}`: brace is off)
-            inner = i + (1 if text[i] == "`" else 2)
-            regions.append((inner, j - 1, False))
-            _array_regions(text, inner, j - 1, regions)
-        elif kind == "char" and quote is None and text[i] == "(":
-            # A name longer than the window reads as no list: the words then stay commands (fail closed).
-            opened.append(i + 1 if _ARRAY_OPEN_RE.search(text, max(start, i - 128), i) else None)
-        elif kind == "char" and quote is None and text[i] == ")" and opened:
-            list_start = opened.pop()
-            if list_start is not None:
-                regions.append((list_start, i, True))
-    return regions
+    __slots__ = ("assoc", "depth", "integer", "kind", "mode", "opened", "opener", "plain", "redirect", "word")
+
+    def __init__(self, kind: str, opened: int, opener: str = "", mode: str = "start", assoc: bool = False):
+        self.kind, self.opened, self.opener, self.depth = kind, opened, opener, 1
+        # mode: "start" (only assignments so far), "decl" (a declaration and its options), "other" (a command
+        # word); for an arith frame, whether it is a command (`((`, `[[`) or part of a word (`$[`).
+        self.mode, self.integer, self.assoc = mode, False, assoc
+        self.word: int | None = None  # where the current word starts
+        self.plain, self.redirect = True, False  # the word is unquoted plain text; it is a redirection's target
+
+
+class _ListScan:
+    """The data lists of *text*, found with the quote state of a real scan (a ``NAME=(`` inside quotes is no list).
+    ``regions`` holds ``(open, close, is_array)`` for each list stored as data (True), and each ``$(…)`` /
+    backtick body, subshell and arithmetic group (False); ``spans`` holds ``(open, close)`` for each indexed
+    subscript and integer list, whose text bash evaluates as arithmetic."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.regions: list[tuple[int, int, bool]] = []
+        self.spans: list[tuple[int, int]] = []
+        self.integer = False  # an integer declaration was seen: a later list may be its array (`declare -i a; a=(…)`)
+        self._scan(0, None, False)
+
+    def _scan(self, start: int, end: int | None, arithmetic: bool) -> None:
+        from approval.detection.parser_budget import _scan_shell
+
+        frames = [_Frame("arith" if arithmetic else "list", start, "(")]
+        for kind, i, j, quote in _scan_shell(self.text, start, end, subst="uq", comments=True):
+            if kind == "subst":  # `$(…)` or a backtick (no `${…}`: brace is off)
+                self._body(i, j)
+            char = self.text[i] if kind == "char" and quote is None else None
+            if kind == "esc" and quote is None and self.text[i + 1] == "\n":
+                char = " "  # a line continuation is a blank
+            frame = frames[-1]
+            if frame.kind in ("arith", "sub"):
+                self._bracket(frames, frame, char, i)
+            elif frame.kind == "list":
+                self._command(frames, frame, char, kind, i)
+            else:
+                self._data(frames, frame, char, i)
+
+    def _body(self, i: int, j: int) -> None:
+        inner = i + (1 if self.text[i] == "`" else 2)
+        self.regions.append((inner, j - 1, False))
+        if self.text.find("=(", inner, j - 1) >= 0:  # only a list inside makes the body's own regions matter
+            self._scan(inner, j - 1, self.text.startswith("$((", i))
+
+    def _bracket(self, frames: list, frame: _Frame, char: str | None, i: int) -> None:
+        if char is not None and char == frame.opener:
+            frame.depth += 1
+        elif char is not None and char == _CLOSERS[frame.opener]:
+            frame.depth -= 1
+            if frame.depth or len(frames) == 1:
+                return
+            frames.pop()
+            if frame.kind == "sub":
+                if not frame.assoc:
+                    self.spans.append((frame.opened + 1, i))
+                return
+            self.regions.append((frame.opened + 1, i, False))
+            if frame.mode == "command":
+                frames[-1].mode, frames[-1].word = "other", None
+
+    def _command(self, frames: list, frame: _Frame, char: str | None, kind: str, i: int) -> None:
+        text = self.text
+        if char is None:
+            if kind != "comment":
+                frame.word = i if frame.word is None else frame.word
+                frame.plain = False
+        elif char in " \t":
+            self._end_word(frame, i)
+        elif char in ";&|\n":
+            if char in "&|" and text[i - 1:i] in ("<", ">"):  # `>&2`, `>|`: the redirection's operator
+                return
+            self._end_word(frame, i)
+            if char == "&" and text.startswith(">", i + 1):  # `&>FILE`
+                frame.redirect = True
+                return
+            frame.mode, frame.integer, frame.assoc, frame.redirect = "start", False, False, False
+        elif char in "<>":
+            if frame.word is not None and not text[frame.word:i].isdigit():
+                self._end_word(frame, i)
+            frame.word, frame.redirect = None, True
+        elif char == "(":
+            self._open(frames, frame, i)
+        elif char == ")":
+            if len(frames) > 1:
+                frames.pop()
+                self.regions.append((frame.opened + 1, i, False))
+                frame = frames[-1]
+            frame.mode, frame.word = "start", None  # after a subshell, a function's `()` or a case pattern
+        elif char == "[" and frame.word is None and text.startswith("[[", i) and text[i + 2:i + 3].isspace():
+            frames.append(_Frame("arith", i, "[", "command"))
+        elif char == "[" and frame.word is not None and text[i - 1] == "$":
+            frames.append(_Frame("arith", i, "[", "word"))
+            frame.plain = False
+        elif frame.word is None:
+            frame.word, frame.plain = i, True
+
+    def _open(self, frames: list, frame: _Frame, i: int) -> None:
+        word = self.text[frame.word:i] if frame.word is not None else ""
+        if not word and self.text.startswith("(", i + 1):
+            frames.append(_Frame("arith", i, "(", "command"))
+        elif word and frame.plain and frame.mode in ("start", "decl") and _LIST_OPEN_RE.fullmatch(word):
+            integer = frame.integer or self.integer
+            frames.append(_Frame("integer" if integer else "array", i, assoc=frame.assoc))
+        else:
+            frames.append(_Frame("list", i))
+        frame.word = None
+
+    def _end_word(self, frame: _Frame, i: int) -> None:
+        if frame.word is None:
+            return
+        word, frame.word, frame.plain = self.text[frame.word:i], None, True
+        if frame.redirect:
+            frame.redirect = False
+        elif frame.mode == "start":
+            if word in _DECLARATIONS:
+                frame.mode, frame.integer, frame.assoc = "decl", False, False
+            elif word not in _COMMAND_START_WORDS and not _ASSIGNMENT_WORD_RE.match(word):
+                frame.mode = "other"
+        elif frame.mode == "decl" and word[:1] in "-+" and word[1:].isalpha():
+            frame.integer = frame.integer or "i" in word
+            frame.assoc = frame.assoc or "A" in word
+            self.integer = self.integer or frame.integer
+
+    def _data(self, frames: list, frame: _Frame, char: str | None, i: int) -> None:
+        if char is None or char not in " \t\n()[":
+            frame.word = i if frame.word is None else frame.word
+        elif char == ")":
+            frames.pop()
+            if frame.kind == "array":
+                self.regions.append((frame.opened + 1, i, True))
+            else:
+                self.spans.append((frame.opened + 1, i))
+            frames[-1].word = None  # the assignment word ends with its list
+        elif char == "(":
+            frames.append(_Frame("list", i))  # no bash list holds one: its words stay commands (fail closed)
+        elif char == "[":
+            if frame.word is None and frame.kind == "array":
+                frames.append(_Frame("sub", i, "[", assoc=frame.assoc))
+            frame.word = i if frame.word is None else frame.word
+        else:
+            frame.word = None
 
 
 def _in_array_list(regions: list, position: int) -> bool:

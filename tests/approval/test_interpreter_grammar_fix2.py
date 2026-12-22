@@ -137,3 +137,54 @@ def test_awk_lexer_scans_each_line_once(unit, monkeypatch):
     program = "{ print } " + unit * 3000 + "\n{ system(\"x\") }"
     assert awk_runs_command([program]) is True
     assert len(calls) <= 4
+
+
+# FMF1: a list is stored, not run, only at a simple command's assignment position, and not as a declaration with
+# the integer attribute.
+_ASSIGNMENT_POSITIONS = [
+    (f"(( x=( $({_FETCH}) ) ))", _REMOTE),
+    (f"(( x=($({_FETCH})) ))", _REMOTE),
+    (f"for (( i=($({_FETCH})); i<3; i++ )); do :; done", _REMOTE),
+    (f"while (( n=( $({_FETCH}) ) )); do break; done", _REMOTE),
+    (f"(( a = b=( $({_FETCH}) ) ))", _REMOTE),
+    (f"echo $[ x=( $({_FETCH}) ) ]", _REMOTE),
+    (f"[[ x ]] && (( y=( $({_FETCH}) ) ))", _REMOTE),
+    (f"declare -i arr=($({_FETCH}))", _REMOTE),
+    (f"local -i arr=($({_FETCH}))", _REMOTE),
+    (f"typeset -ai arr=($({_FETCH}))", _REMOTE),
+    (f"declare -ia arr=($({_FETCH}))", _REMOTE),
+    (f"declare -a -i arr=($({_FETCH}))", _REMOTE),
+    (f"declare -i arr; arr=($({_FETCH}))", _REMOTE),
+    (f"ssh host arr=\\($({_FETCH})\\)", _REMOTE),
+    (f"(( $({_FETCH}) > 3 ))", _REMOTE),
+    (f"echo $(( x=( $({_FETCH}) ) ))", _REMOTE),
+    (f"x=$(( y=( $({_FETCH}) ) ))", _REMOTE),
+    (f"(( arr[0]=( $({_FETCH}) ) ))", _REMOTE),
+    (f"arr=( $(( $({_FETCH}) )) )", _REMOTE),
+    (f"eval arr=\\($({_FETCH})\\)", _REMOTE),
+    (f"x=$(echo)=($({_FETCH}))", _REMOTE),
+    (f"arr=($({_FETCH}))", _ALLOW),
+    (f"arr=( $({_FETCH}) )", _ALLOW),
+    (f"declare -a arr=($({_FETCH}))", _ALLOW),
+    (f"local -a arr=($({_FETCH}))", _ALLOW),
+    (f"readonly -a arr=($({_FETCH}))", _ALLOW),
+    (f"typeset -a arr=($({_FETCH}))", _ALLOW),
+    (f"export arr=($({_FETCH}))", _ALLOW),
+    (f"arr+=($({_FETCH}))", _ALLOW),
+    (f"ids=( $({_FETCH} | jq -r '.[].id') )", _ALLOW),
+    (f"arr=(\n  $({_FETCH})\n)", _ALLOW),
+    (f"arr=(`{_FETCH}`)", _ALLOW),
+    (f"case x in a) arr=($({_FETCH}));; esac", _ALLOW),
+    (f"[[ -n x ]] && arr=($({_FETCH}))", _ALLOW),
+    (f"a=1 arr=($({_FETCH}))", _ALLOW),
+    (f"f() {{ arr=($({_FETCH})); }}", _ALLOW),
+    (f"( arr=($({_FETCH})) )", _ALLOW),
+    (f"if true; then arr=($({_FETCH})); fi", _ALLOW),
+    (f"x=$(( 1 + 2 )); arr=($({_FETCH}))", _ALLOW),
+    (f"(( n > 1 )) && arr=($({_FETCH}))", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _ASSIGNMENT_POSITIONS)
+def test_a_list_is_data_only_at_an_assignment_position(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
