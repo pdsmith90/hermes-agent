@@ -21,7 +21,11 @@ _TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _TERMINATOR = r"(?=[\s;&|)`'\"]|$)"
-_SCRIPT_INTERPRETERS_RE = r"python[0-9.]*+|perl|ruby|node|php|pwsh|powershell|cmd"
+# Fork (2026-12-22): and the interpreters hardening round 2 added (lua, luajit, tclsh, wish, jimsh, expect, R,
+# Rscript), whose script may also be an option's value: R's `-f FILE` / `--file=FILE`, expect's `-f` / `-b FILE`.
+_SCRIPT_INTERPRETERS_RE = (r"python[0-9.]*+|perl|ruby|node|php|pwsh|powershell|cmd"
+                           r"|lua(?:jit)?+[0-9.]*+|(?:tclsh|wish)[0-9.]*+|jimsh|expect|rscript|r")
+_SCRIPT_OPTIONS = {"r": ("-f", "--file="), "expect": ("-f", "-b")}
 
 
 def _launcher_wrappers_re(ws: str) -> str:
@@ -36,11 +40,13 @@ _LINE_WRAPPERS_RE = _launcher_wrappers_re(_H)
 # (`bash -n f`, `sh -xn f`, `node --check f`, `ruby -wc f`, `php -l f`). `perl -c` is not one: it runs
 # BEGIN/use blocks.
 _SHELL_CHECK_FLAG = r"-[vx]*+n[nvx]*+"
-_CHECK_ONLY_FLAGS = {"node": r"-c|--check", "ruby": r"-w?c[cw]*+", "php": r"-l"}
+_CHECK_ONLY_FLAGS = {"node": r"-c|--check", "ruby": r"-w?c[cw]*+", "php": r"-l",
+                     "luajit": r"-b\S*+"}  # LuaJIT's -b saves or lists bytecode and runs nothing
 # Options whose next word is their value, not a script operand (`bash -euo pipefail`, `python3 -W ignore`).
 _SHELL_VALUE_FLAG = r"[-+][a-zA-Z]*[oO]"
 _PS_VALUE_FLAG = r"(?i)-(?:ep|ex\w*|w\w*|config\w*)"  # -ExecutionPolicy, -WindowStyle, -WorkingDirectory
-_VALUE_FLAGS = {"python": r"-[WX]", "node": r"-r|--require|--import", "ruby": r"-[rI]",
+_VALUE_FLAGS = {"python": r"-[WX]", "node": r"-r|--require|--import", "ruby": r"-[rI]", "lua": r"-[lj]",
+                "tcl": r"-encoding", "expect": r"-[cD]", "r": r"-[deg]",
                 "pwsh": _PS_VALUE_FLAG, "powershell": _PS_VALUE_FLAG}
 # cmd's switches are /x words; `call` only names the batch file after it (`cmd /c call j.bat`).
 _OPTION_WORDS = {"cmd": r"/\S*|(?i:call)"}
@@ -65,9 +71,19 @@ _PS_READ_RUN_RE = re.compile(
 )
 
 
+def _family(tool: str) -> str:
+    """The `_VALUE_FLAGS` / `_SCRIPT_OPTIONS` row of a tool word: python3.12 -> python, tclsh8.6 -> tcl."""
+    if tool.startswith("python"):
+        return "python"
+    if tool.startswith(("lua", "tclsh", "wish", "jimsh")):
+        return "lua" if tool.startswith("lua") else "tcl"
+    return tool
+
+
 def _base(path: str) -> str:
-    # Basename on both sides: a `cd` between write and run (`> /tmp/j; cd /tmp; sh j`) still matches.
-    return path.rstrip("/").rsplit("/", 1)[-1]
+    # Basename on both sides: a `cd` between write and run (`> /tmp/j; cd /tmp; sh j`) still matches. Lower-cased:
+    # the detection variant lower-cases words but not dash words (`--file=/tmp/x.R` beside `-o /tmp/x.r`).
+    return path.rstrip("/").rsplit("/", 1)[-1].lower()
 
 
 class DownloadThenRunMatcher:
@@ -110,13 +126,24 @@ class DownloadThenRunMatcher:
     def _split_args(self, tool: str, words: list[str]) -> tuple[list[str], list[str]]:
         """(options, words from the operand on): option values are not operands."""
         shell = self._check_flags.get(tool) == _SHELL_CHECK_FLAG
-        value = _SHELL_VALUE_FLAG if shell else _VALUE_FLAGS.get("python" if tool.startswith("python") else tool, "(?!)")
+        value = _SHELL_VALUE_FLAG if shell else _VALUE_FLAGS.get(_family(tool), "(?!)")
         flags, i = [], 0
         option = r"[-+]\S*" if shell else _OPTION_WORDS.get(tool, r"-\S*")
         while i < len(words) and re.fullmatch(option, words[i]):
             flags.append(words[i])
             i += 2 if re.fullmatch(value, words[i]) else 1
         return flags, words[i:]
+
+    @staticmethod
+    def _option_script(tool: str, words: list[str]) -> str | None:
+        """The script an option names (`R -f x.R`, `R --file=x.R`, `expect -b x.exp`)."""
+        for index, word in enumerate(words):
+            for option in _SCRIPT_OPTIONS.get(_family(tool), ()):
+                if option.endswith("=") and word.startswith(option):
+                    return word[len(option):]
+                if word == option and index + 1 < len(words):
+                    return words[index + 1]
+        return None
 
     def _check_only(self, tool: str, flags: list[str]) -> bool:
         check = self._check_flags.get(tool)
@@ -126,8 +153,10 @@ class DownloadThenRunMatcher:
         """`bash -o pipefail job.sh`, `powershell -ExecutionPolicy Bypass -File .\\j.ps1`: the real operand."""
         tool = run.group("tool").lower()
         args = _ARGS_RE.match(text, run.end("prog")).group()
-        flags, rest = self._split_args(tool, _REDIRECT_RE.sub(" ", args).split())
-        operand = rest[0] if rest else (stdin.group(1) if (stdin := _STDIN_RE.search(args)) else None)
+        words = _REDIRECT_RE.sub(" ", args).split()
+        flags, rest = self._split_args(tool, words)
+        operand = self._option_script(tool, words) or (rest[0] if rest else (
+            stdin.group(1) if (stdin := _STDIN_RE.search(args)) else None))
         if operand is None or self._check_only(tool, flags):
             return False
         return run.start() >= targets.get(_base(operand.strip("'\"").replace("\\", "/")), len(text))
