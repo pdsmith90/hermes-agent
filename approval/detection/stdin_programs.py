@@ -55,7 +55,8 @@ EXTRA_INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pat
     ("r", r"rscript(?:\.exe)?|r(?:\.exe)?"),
 ))
 EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": set(), "expect": {"-c"}, "r": {"-e"}}
-EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": set(), "expect": {"-f"}, "r": {"-f", "-d", "-g"}}
+# expect's -D takes the debugger's integer and -b a command file like -f (expect(1); fix review N-d, 2026-12-22).
+EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": set(), "expect": {"-f", "-b", "-D"}, "r": {"-f", "-d", "-g"}}
 EXTRA_INTERPRETER_ATTACHED_VALUE = {"lua": {"-O"}}
 # R's bare name as a command word. It is no pipe interpreter (`| timeout 5 grep -o R`, `| sudo tee r`: the wrapper
 # window of `_PIPE_INTO` reads the last word as the program), but where the rule anchors to a command start or
