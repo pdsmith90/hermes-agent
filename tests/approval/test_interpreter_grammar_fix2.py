@@ -6,6 +6,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection import interpreter_grammar
 from approval.detection.interpreter_grammar import awk_runs_command
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
@@ -119,3 +120,15 @@ def test_awk_slashes_are_placed(command, expected, monkeypatch):
 ])
 def test_awk_slash_placement(program, runs):
     assert awk_runs_command([program]) is runs
+
+
+# FSF2: a regex the line ends inside is a syntax error, so the rest of that line is read as written, once: the
+# lexer is linear per line, not one scan to the line end from every later slash.
+@pytest.mark.parametrize("unit", [",/[\\] ", ",/[x ", "/["])
+def test_awk_lexer_scans_each_line_once(unit, monkeypatch):
+    calls = []
+    scan = interpreter_grammar._awk_regex_end
+    monkeypatch.setattr(interpreter_grammar, "_awk_regex_end", lambda *a: calls.append(a) or scan(*a))
+    program = "{ print } " + unit * 3000 + "\n{ system(\"x\") }"
+    assert awk_runs_command([program]) is True
+    assert len(calls) <= 4

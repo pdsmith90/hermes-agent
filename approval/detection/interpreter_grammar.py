@@ -501,8 +501,9 @@ def awk_runs_command(args: list[str]) -> bool:
 
 def _awk_code(program: str) -> str:
     """*program* with each string and regex literal replaced by ``0`` and each ``#`` comment dropped. Where
-    :func:`_awk_slash_opens` cannot place a ``/`` (after an unbalanced ``)``, or an unknown character), the rest
-    of its line, continuation lines included, is kept as written: a literal never spans a line end, so that
+    :func:`_awk_slash_opens` cannot place a ``/`` (after an unbalanced ``)``, or an unknown character), or the
+    regex it opens is not closed on its line, the rest of that line, continuation lines included, is kept as
+    written, and is lexed once: a literal never spans a line end, so that
     exposes every call the line may hold in either reading, and no other line (fail closed, per slash)."""
     out: list[str] = []
     parens: list[bool] = []  # for each open `(`: whether it opens an if / while / for header
@@ -523,12 +524,14 @@ def _awk_code(program: str) -> str:
             continue
         if char == "/":
             opens = _awk_slash_opens(out, closed_header)
-            if opens is None:
+            # A regex that the line ends inside is a syntax error; its line is kept too, so a later slash on it
+            # does not scan to the line end again (fix review FSF2: that made the lexer quadratic per line).
+            if opens is None or (opens and (end := _awk_regex_end(program, index)) is None):
                 end = _awk_line_end(program, index)
                 out.extend(program[index:end])
                 parens, closed_header, index = [], None, end  # the line's own parens are not tracked
                 continue
-            if opens and (end := _awk_regex_end(program, index)):
+            if opens:
                 out.append("0")
                 index = end
                 continue
