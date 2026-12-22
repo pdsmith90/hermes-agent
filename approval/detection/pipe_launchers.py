@@ -28,17 +28,27 @@ _PIPE_LAUNCHER_VALUE_FLAGS = {
 }
 
 
+# One shell word (fork, 2026-12-22, review MF1): a quoted run may hold spaces and operators (`-f "%e %M"`, the
+# quote-masked `"     "`), and quoted and plain parts may mix (`X="a b"`, `-p "pw: "x`). An unclosed quote is a
+# plain character, as the unquoted run `[^\s|;&<>]` read it before.
+_PIPE_WORD_RE = r"""(?:"[^"\\]*+(?:\\.[^"\\]*+)*+"|'[^']*+'|[^\s|;&<>])++"""
+# A quoted word holding only blanks: what quote masking leaves of a quoted option or assignment (`env "X=a b"`).
+_PIPE_BLANK_WORD_RE = r"""(?:"[^\S"]*+"|'[^\S']*+')(?!\S)"""
+
+
 def _pipe_launcher_re(name: str, short: str, long_opts: tuple, ws: str = r"\s") -> str:
-    valued = [rf"(?-i:-[^\W{short}\d-]*+[{short}]){ws}++[^\s|;&<>]++"] if short else []
-    valued += [rf"--(?:{'|'.join(long_opts)}){ws}++[^\s|;&<>]++"] if long_opts else []
+    valued = [rf"(?-i:-[^\W{short}\d-]*+[{short}]){ws}++{_PIPE_WORD_RE}"] if short else []
+    valued += [rf"--(?:{'|'.join(long_opts)}){ws}++{_PIPE_WORD_RE}"] if long_opts else []
     duration = r"(?:infinity|\d++(?:\.\d++)?(?:e\d++)?|\.\d++)[smhd]?(?=\s)"
-    args = "|".join([*valued, r"-[^\s|;&<>]++", r"\w++=[^\s|;&<>]*+", duration])
+    option = rf"(?=['\"]?-){_PIPE_WORD_RE}"
+    args = "|".join([*valued, option, rf"(?=['\"]?\w++=){_PIPE_WORD_RE}", _PIPE_BLANK_WORD_RE, duration])
     return rf"{name}(?:{ws}++(?>{args}))*+"
 
 
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
-# Fork (2026-12-21): an assignment before the shell (`| BASH_ENV=/dev/stdin bash x.sh`, `| X=1 sh`) runs it too.
-_PIPE_ASSIGNMENT_RE = r"[A-Za-z_]\w*+=[^\s|;&<>]*+"
+# Fork (2026-12-21): an assignment before the shell (`| BASH_ENV=/dev/stdin bash x.sh`, `| X=1 sh`) runs it too;
+# its value is one shell word (`| X="a b" python3`, 2026-12-22).
+_PIPE_ASSIGNMENT_RE = rf"(?=['\"]?[A-Za-z_]\w*+=){_PIPE_WORD_RE}"
 _PIPE_WRAPPERS_RE = (
     rf"(?>{_PIPE_PATH_PREFIX_RE}(?:"
     + "|".join(_pipe_launcher_re(n, *f) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items())
