@@ -339,7 +339,8 @@ def _command_with_procsubs(text: str, start: int) -> tuple[int, list[tuple[int, 
     return end, spans
 
 
-_ARG_FILE_OPTION_RE = re.compile(r"(?<!\S)(?:(-[0oprtx]*)a|(--a[\w-]*)=?)\s*\Z")
+# The option may be quoted (`'-a'`, `"--arg-file"`): xargs gets the same word (review N2, 2026-12-22).
+_ARG_FILE_OPTION_RE = re.compile(r"""(?<!\S)(?P<quote>["']?)(?:(?P<short>-[0oprtx]*)a|(?P<long>--a[\w-]*)=?)(?P=quote)\s*\Z""")
 
 
 def _xargs_arg_file_splice(text: str, start: int):
@@ -348,9 +349,9 @@ def _xargs_arg_file_splice(text: str, start: int):
     end, spans = _command_with_procsubs(text, start)
     for opened, closed in spans:
         option = _ARG_FILE_OPTION_RE.search(text, start, opened)
-        long_name = option and option.group(2)
+        long_name = option and option.group("long")
         if option and (not long_name or "--arg-file".startswith(long_name)):
-            body, flags = text[opened + 2:closed - 1], (option.group(1) or "").removeprefix("-")
+            body, flags = text[opened + 2:closed - 1], (option.group("short") or "").removeprefix("-")
             return start, end, f" \n{body} | {text[start:option.start()]}{'-' + flags if flags else ''}{text[closed:end]}", None
     return None
 
