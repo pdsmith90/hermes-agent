@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from approval.detection.pipe_launchers import _PIPE_LAUNCHER_VALUE_FLAGS, _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE, _pipe_launcher_re
+from approval.detection.pipe_launchers import _PIPE_LAUNCHER_VALUE_FLAGS, _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE, _pipe_launcher_re, _r_cmd_launcher_re
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 
 _FETCH_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
@@ -29,7 +29,8 @@ _SCRIPT_OPTIONS = {"r": ("-f", "--file="), "expect": ("-f", "-b")}
 
 
 def _launcher_wrappers_re(ws: str) -> str:
-    launchers = "|".join(_pipe_launcher_re(n, *f, ws) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items())
+    launchers = "|".join([*(_pipe_launcher_re(n, *f, ws) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items()),
+                          _r_cmd_launcher_re(ws)])
     return rf"(?>{_PIPE_PATH_PREFIX_RE}(?:{launchers}){ws}++)*+"
 
 

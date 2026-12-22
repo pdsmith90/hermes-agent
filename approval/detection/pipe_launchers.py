@@ -45,6 +45,14 @@ def _pipe_launcher_re(name: str, short: str, long_opts: tuple, ws: str = r"\s") 
     return rf"{name}(?:{ws}++(?>{args}))*+"
 
 
+def _r_cmd_launcher_re(ws: str = r"\s") -> str:
+    """``R … CMD``: R.sh.in takes CMD at any position before ``--args`` and runs ``bin/Rcmd``, which runs the next
+    word, any program on the path, with the rest ("An Introduction to R", B.1). ``R … CMD BATCH [options]`` runs
+    the file after it (fork, 2026-12-22, review SF4)."""
+    word = rf"(?!(?:--args|CMD)(?![^\s|;&<>])){_PIPE_WORD_RE}"
+    return rf"R(?:{ws}++{word})*+{ws}++CMD(?:{ws}++BATCH(?:{ws}++-{_PIPE_WORD_RE})*+)?"
+
+
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
 # Fork (2026-12-21): an assignment before the shell (`| BASH_ENV=/dev/stdin bash x.sh`, `| X=1 sh`) runs it too;
 # its value is one shell word (`| X="a b" python3`, 2026-12-22).
@@ -52,5 +60,5 @@ _PIPE_ASSIGNMENT_RE = rf"(?=['\"]?[A-Za-z_]\w*+=){_PIPE_WORD_RE}"
 _PIPE_WRAPPERS_RE = (
     rf"(?>{_PIPE_PATH_PREFIX_RE}(?:"
     + "|".join(_pipe_launcher_re(n, *f) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items())
-    + rf"|{_PIPE_ASSIGNMENT_RE})\s++)*+"
+    + rf"|{_r_cmd_launcher_re()}|{_PIPE_ASSIGNMENT_RE})\s++)*+"
 )

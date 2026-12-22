@@ -68,9 +68,8 @@ def _is_stdin_word(word: str) -> bool:
 
 
 def _r_reading(args: list[str]) -> Reading:
-    """R's front end: stdin is the program unless -f / --file= names another file or -e gives the code."""
-    if args and args[0].lower() == "cmd":
-        return Reading()
+    """R's front end: stdin is the program unless -f / --file= names another file or -e gives the code. ``CMD``
+    before ``--args`` hands the rest to bin/Rcmd (R.sh.in), which the launcher grammar reads (review SF4)."""
     script, code, index = None, [], 0
     while index < len(args):
         word = args[index]
@@ -85,7 +84,7 @@ def _r_reading(args: list[str]) -> Reading:
                 script = value
             elif option == "-e":
                 code.append(value)
-        elif word in _R_NO_PROGRAM:
+        elif word in _R_NO_PROGRAM or word.lower() == "cmd":
             return Reading(code=code)
         index += 1
     if code and script is None:
