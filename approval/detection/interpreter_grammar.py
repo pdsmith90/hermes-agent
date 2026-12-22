@@ -310,6 +310,9 @@ class GrammarPipeMatcher:
         located = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
         for operator in _PIPE_ONLY_OPERATOR_RE.finditer(located, fetch.end()):
             sink = sink_re.match(located, operator.end())
+            if sink is None and located is not text:  # a quoted stdin word is masked (fix-2 review F2N1)
+                sink = sink_re.match(text, operator.end())
+                sink = sink if sink and _is_stdin_word(text[sink.start("name"):sink.end("name")]) else None
             if sink is None:
                 continue
             word = text[sink.start("name"):sink.end("name")]
@@ -327,8 +330,9 @@ class GrammarPipeMatcher:
 
 
 _SINK_RES: dict = {}
-# The end of the launcher words before a sink: `R … CMD BATCH` and its options (pipe_launchers._r_cmd_launcher_re).
-_R_BATCH_TAIL_RE = re.compile(r"(?<![^\s'\"])CMD\s++BATCH(?:\s++-\S++)*+\s++\Z", re.IGNORECASE)
+# The end of the launcher words before a sink: `R … CMD BATCH` and its options (pipe_launchers._r_cmd_launcher_re),
+# and the quote a quoted sink word opens with (`R CMD BATCH "/dev/stdin"`).
+_R_BATCH_TAIL_RE = re.compile(r"(?<![^\s'\"])CMD\s++BATCH(?:\s++-\S++)*+\s++['\"]?\Z", re.IGNORECASE)
 
 
 def _sink_re(wrappers: str, path_prefix: str) -> "re.Pattern[str]":

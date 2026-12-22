@@ -231,3 +231,20 @@ _CASE_ARMS = [
 @pytest.mark.parametrize(("command", "expected"), _CASE_ARMS)
 def test_a_case_arm_opens_after_in_or_a_terminator(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2N1: a quoted stdin word after `R CMD BATCH` is the sink, as `"-"` is: the quote mask hid it.
+_R_BATCH_QUOTED = [
+    (f'{_FETCH} | R CMD BATCH "/dev/stdin"', _REMOTE),
+    (f"{_FETCH} | R CMD BATCH '/dev/stdin'", _REMOTE),
+    (f'{_FETCH} | R CMD BATCH --no-save "/dev/fd/0"', _REMOTE),
+    (f'{_FETCH} | R CMD BATCH "-"', _REMOTE),
+    (f'{_FETCH} | R CMD BATCH "x.R"', _ALLOW),
+    (f'{_FETCH} | R CMD BATCH "x.R" "/dev/stdin"', _ALLOW),
+    (f'{_FETCH} | grep "R CMD BATCH" "/dev/stdin"', _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _R_BATCH_QUOTED)
+def test_r_cmd_batch_reads_a_quoted_stdin_word(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
