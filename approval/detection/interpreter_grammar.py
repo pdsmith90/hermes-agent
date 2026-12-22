@@ -499,7 +499,8 @@ def _expanded_words(text: str, words: list) -> list[str]:
 # export and their options): bash stores the words of the list and runs none of them (`ids=($(curl … | jq -r
 # '.[].id'))`); the word walk reads its `(` as a subshell (review MF2). Anywhere else the `(` is no list: in
 # `(( x=( … ) ))`, `for ((`, `$[ … ]` and `[[ … ]]` it groups arithmetic, so the fetched text is evaluated, and an
-# array subscript in it runs (fix review FMF1). A declaration with the integer attribute evaluates each element.
+# array subscript in it runs (fix review FMF1). The list of a name with the integer attribute (in the same
+# declaration or an earlier one of that name, not any `-i`) evaluates each element (fix-2 review F2SF2).
 _DECLARATIONS = frozenset({"declare", "local", "typeset", "readonly", "export"})
 _COMMAND_START_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
 _ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*+(?:\[[^\]]*+\])?\+?=")
@@ -533,7 +534,7 @@ class _ListScan:
         self.text = text
         self.regions: list[tuple[int, int, bool]] = []
         self.spans: list[tuple[int, int]] = []
-        self.integer = False  # an integer declaration was seen: a later list may be its array (`declare -i a; a=(…)`)
+        self.integer_names: set[str] = set()  # names declared integer (`declare -i a; a=(…)`): arithmetic elements
         self.assoc_names: set[str] = set()  # names declared associative (`declare -A m; m=(…)`): string keys
         self.fetches: list[int] = []  # where each substitution that holds a fetch starts
         self._scan(0, None, False)
@@ -621,7 +622,7 @@ class _ListScan:
         if not word and self.text.startswith("(", i + 1):
             frames.append(_Frame("arith", i, "(", "command"))
         elif word and frame.plain and frame.mode in ("start", "decl") and _LIST_OPEN_RE.fullmatch(word):
-            integer = frame.integer or self.integer
+            integer = frame.integer or word.rstrip("+=") in self.integer_names
             assoc = frame.assoc or word.rstrip("+=") in self.assoc_names
             frames.append(_Frame("integer" if integer else "array", i, assoc=assoc))
         else:
@@ -642,9 +643,11 @@ class _ListScan:
         elif frame.mode == "decl" and word[:1] in "-+" and word[1:].isalpha():
             frame.integer = frame.integer or "i" in word
             frame.assoc = frame.assoc or "A" in word
-            self.integer = self.integer or frame.integer
-        elif frame.mode == "decl" and frame.assoc:
-            self.assoc_names.add(word.split("=", 1)[0])
+        elif frame.mode == "decl":  # a name the declaration gives its attributes (fix-2 review F2SF2)
+            name = word.split("=", 1)[0].rstrip("+")
+            for attribute, names in ((frame.assoc, self.assoc_names), (frame.integer, self.integer_names)):
+                if attribute:
+                    names.add(name)
 
     def _data(self, frames: list, frame: _Frame, char: str | None, i: int) -> None:
         if char is None or char not in " \t\n()[":

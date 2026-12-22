@@ -69,3 +69,22 @@ _CARRIER_CODE = [
 @pytest.mark.parametrize(("command", "expected"), _CARRIER_CODE)
 def test_a_carrier_reparses_the_fetched_list(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2SF2: an integer list is one whose own name carries the integer attribute, in its declaration or an earlier
+# one of that name; an integer counter beside a fetched id list leaves the list data.
+_INTEGER_NAMES = [
+    (f"declare -i n=0; ids=($({_FETCH}))", _ALLOW),
+    (f"declare -i count=0; ids=( $({_FETCH} | jq -r '.[]') ); for i in \"${{ids[@]}}\"; do count+=1; done", _ALLOW),
+    (f"f() {{ local -i i=0; }}; arr=($({_FETCH}))", _ALLOW),
+    (f"ids=($({_FETCH})); declare -i n=0", _ALLOW),
+    (f"declare -i arr; arr=($({_FETCH}))", _REMOTE),
+    (f"declare -i arr=($({_FETCH}))", _REMOTE),
+    (f"declare -i n=0 arr; arr+=($({_FETCH}))", _REMOTE),
+    (f"typeset -ai arr=($({_FETCH}))", _REMOTE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _INTEGER_NAMES)
+def test_an_integer_list_is_one_of_an_integer_name(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
