@@ -5,7 +5,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
-from approval.detection.interpreter_grammar import awk_programs, awk_runs_command
+from approval.detection.interpreter_grammar import awk_programs, awk_runs_command, interpreter_reading
 from approval.detection.literal_stdin import _MAX_PAYLOAD_DEPTH
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
@@ -192,3 +192,42 @@ def test_awk_runs_a_command(command, expected, monkeypatch):
 ])
 def test_awk_option_walk_and_stripper(args, programs, runs):
     assert (awk_programs(args), awk_runs_command(args)) == (programs, runs)
+
+
+# SF3: tclsh has no -file option (only wish takes that prefix), and jimsh reads `-e CODE`, `-`, or a script word.
+_TCL = [
+    (f"{_FETCH} | tclsh -file x.tcl", _REMOTE),
+    (f"{_FETCH} | tclsh -f x.tcl", _REMOTE),
+    (f"{_FETCH} | tclsh8.6 -fi x.tcl", _REMOTE),
+    ("jimsh -e 'exec reboot'", _ASK),
+    # No remote-exec block: stdin is data. The code flag asks, as `| ruby -e 'puts STDIN.read'` does.
+    (f"{_FETCH} | jimsh -e 'puts [read stdin]'", _ASK),
+    (f"{_FETCH} | ruby -e 'puts STDIN.read'", _ASK),
+    (f"{_FETCH} | tclsh -sync x.tcl", _REMOTE),
+    (f"{_FETCH} | jimsh", _REMOTE),
+    (f"{_FETCH} | jimsh -", _REMOTE),
+    (f"{_FETCH} | jimsh x.tcl", _ALLOW),
+    (f"{_FETCH} | wish -file x.tcl", _ALLOW),
+    (f'jimsh -e "$({_FETCH})"', _REMOTE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _TCL)
+def test_tcl_shells_read_their_own_argv(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("name", "args", "stdin", "script", "code"), [
+    ("tclsh", ["-file", "x.tcl"], True, None, []),
+    ("wish", ["-file", "x.tcl"], False, "x.tcl", []),
+    ("wish8.6", ["-fi", "x.tcl"], False, "x.tcl", []),
+    ("jimsh", ["-e", "puts 1"], False, None, ["puts 1"]),
+    ("jimsh", ["-"], True, "-", []),
+    ("jimsh", ["-x"], False, "-x", []),
+    ("jimsh", [], True, None, []),
+    ("jimsh", ["--version"], False, None, []),
+])
+def test_tcl_reading(name, args, stdin, script, code):
+    family = "jimsh" if name == "jimsh" else "tcl"
+    reading = interpreter_reading(family, name, args)
+    assert (reading.stdin, reading.script, reading.code) == (stdin, script, code)

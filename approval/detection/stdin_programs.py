@@ -45,18 +45,21 @@ _FIND_WORDS = frozenset({"find"})
 # Interpreter families `patterns._interpreter_family` did not know (hardening round 2, 2026-12-20), merged into its
 # tables: the name (matched lower-cased, whole), the code flags, the options that take a separate value word, and
 # the ones whose value is always attached to them. lua: `-l mod`, `-j cmd` (LuaJIT); LuaJIT's `-O` carries its value
-# (`-Omaxtrace=2000`, `-O-cse`, `-O3`), so the `e` or `c` inside it is no code flag. tclsh, wish and jimsh run a
-# script or their stdin and have no code flag (`-encoding`, `-sync`, `-colormap` are whole option words); expect's
+# (`-Omaxtrace=2000`, `-O-cse`, `-O3`), so the `e` or `c` inside it is no code flag. tclsh and wish run a
+# script or their stdin and have no code flag (`-encoding`, `-sync`, `-colormap` are whole option words); jimsh's
+# `-e CODE` is one (jimsh.c; its own family since review SF3, 2026-12-22); expect's
 # `-c` runs Tcl, and its getopt bundles (`-dc`). Rscript and R run `-e EXPR` (R's `-f FILE`, `-d`, `-g` take a value).
 EXTRA_INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (
     ("lua", r"lua(?:jit)?(?:-?\d[\d.]*(?:-[a-z0-9]+)*)?(?:\.exe)?"),
-    ("tcl", r"(?:tclsh|wish)\d*(?:\.\d+)*(?:\.exe)?|jimsh(?:\.exe)?"),
+    ("tcl", r"(?:tclsh|wish)\d*(?:\.\d+)*(?:\.exe)?"),
+    ("jimsh", r"jimsh(?:\.exe)?"),
     ("expect", r"expect(?:\.exe)?"),
     ("r", r"rscript(?:\.exe)?|r(?:\.exe)?"),
 ))
-EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": set(), "expect": {"-c"}, "r": {"-e"}}
+EXTRA_INTERPRETER_EXEC_FLAGS = {"lua": {"-e"}, "tcl": set(), "jimsh": {"-e"}, "expect": {"-c"}, "r": {"-e"}}
 # expect's -D takes the debugger's integer and -b a command file like -f (expect(1); fix review N-d, 2026-12-22).
-EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": set(), "expect": {"-f", "-b", "-D"}, "r": {"-f", "-d", "-g"}}
+EXTRA_INTERPRETER_WITH_ARG = {"lua": {"-l", "-j"}, "tcl": set(), "jimsh": set(), "expect": {"-f", "-b", "-D"},
+                              "r": {"-f", "-d", "-g"}}
 EXTRA_INTERPRETER_ATTACHED_VALUE = {"lua": {"-O"}}
 # R's bare name as a command word. It is no pipe interpreter (`| timeout 5 grep -o R`, `| sudo tee r`: the wrapper
 # window of `_PIPE_INTO` reads the last word as the program), but where the rule anchors to a command start or

@@ -46,7 +46,7 @@ _CHECK_ONLY_FLAGS = {"node": r"-c|--check", "ruby": r"-w?c[cw]*+", "php": r"-l",
 _SHELL_VALUE_FLAG = r"[-+][a-zA-Z]*[oO]"
 _PS_VALUE_FLAG = r"(?i)-(?:ep|ex\w*|w\w*|config\w*)"  # -ExecutionPolicy, -WindowStyle, -WorkingDirectory
 _VALUE_FLAGS = {"python": r"-[WX]", "node": r"-r|--require|--import", "ruby": r"-[rI]", "lua": r"-[lj]",
-                "tcl": r"-encoding", "expect": r"-[cD]", "r": r"-[deg]",
+                "tcl": r"-encoding", "jimsh": r"-e", "expect": r"-[cD]", "r": r"-[deg]",
                 "pwsh": _PS_VALUE_FLAG, "powershell": _PS_VALUE_FLAG}
 # cmd's switches are /x words; `call` only names the batch file after it (`cmd /c call j.bat`).
 _OPTION_WORDS = {"cmd": r"/\S*|(?i:call)"}
@@ -75,7 +75,7 @@ def _family(tool: str) -> str:
     """The `_VALUE_FLAGS` / `_SCRIPT_OPTIONS` row of a tool word: python3.12 -> python, tclsh8.6 -> tcl."""
     if tool.startswith("python"):
         return "python"
-    if tool.startswith(("lua", "tclsh", "wish", "jimsh")):
+    if tool.startswith(("lua", "tclsh", "wish")):
         return "lua" if tool.startswith("lua") else "tcl"
     return tool
 

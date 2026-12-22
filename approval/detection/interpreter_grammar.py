@@ -8,9 +8,10 @@ another way, so the regexes missed forms that run remote text:
   ``--file=FILE`` (``-`` is stdin) or ``-e EXPR`` gives the program; a word that is not an option is no
   script (R ignores it), ``--args`` skips the rest of the line, and ``R CMD …`` runs a tool. ``Rscript [options]
   FILE`` runs FILE, ``-`` being stdin.
-* **tclsh / wish / jimsh** (tclsh(1): ``tclsh ?-encoding name? ?fileName arg …?``) take the script from the
-  first word, or the third after ``-encoding NAME``; with none they read stdin. Any other dash word is no
-  option and leaves no script: the program is stdin.
+* **tclsh / wish** (tclsh(1): ``tclsh ?-encoding name? ?fileName arg …?``) take the script from the first word,
+  or the third after ``-encoding NAME``; with none they read stdin. Any other dash word is no option and leaves
+  no script: the program is stdin. Only wish also takes ``-file NAME`` (tkMain.c). **jimsh** (jimsh.c) runs
+  ``-e CODE``, reads stdin for ``-`` or no word, and takes any other first word, dash or not, as the script.
 * **expect** (expect(1): ``expect [-dDinN] [-c cmds] [[-f|-b] cmdfile] [args]``, getopt) takes values for
   ``-c``, ``-D``, ``-f`` and ``-b``; ``-`` names stdin, and ``-i`` is assumed when neither a cmdfile nor
   ``-c`` is given, so it then reads its commands from stdin.
@@ -29,7 +30,7 @@ command, like ``eval "$(curl …)"`` (decision 78). Heuristic hardening, not a s
 import functools
 import re
 
-GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "expect", "r"})
+GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
 # R's options that take the next word as their value (the rest attach it with `=`).
 _R_VALUED = frozenset({"-f", "-e", "-d", "-g"})
@@ -111,18 +112,31 @@ def _rscript_reading(args: list[str]) -> Reading:
     return Reading(stdin=_is_stdin_word(script), script=script)
 
 
-def _tcl_reading(args: list[str]) -> Reading:
-    """tclsh / wish / jimsh: the script is the first word, or the third after `-encoding NAME`; a leading dash
-    word other than that leaves none, and the program is then stdin. wish takes `-file NAME` too."""
+def _tcl_reading(args: list[str], wish: bool) -> Reading:
+    """tclsh / wish: the script is the first word, or the third after `-encoding NAME`; a leading dash word other
+    than that leaves none (tclMain.c), and the program is then stdin. Only wish takes `-file NAME` too, any prefix
+    of two letters or more (tkMain.c; review SF3)."""
     if len(args) > 2 and args[0] == "-encoding" and not args[2].startswith("-"):
         script = args[2]
     elif args and not args[0].startswith("-"):
         script = args[0]
-    elif len(args) > 1 and len(args[0]) > 1 and "-file".startswith(args[0]) and not args[1].startswith("-"):
+    elif wish and len(args) > 1 and len(args[0]) > 1 and "-file".startswith(args[0]) and not args[1].startswith("-"):
         script = args[1]
     else:
         script = None
     return Reading(stdin=script is None or _is_stdin_word(script), script=script)
+
+
+def _jimsh_reading(args: list[str]) -> Reading:
+    """jimsh (jimsh.c): ``-e CODE`` evaluates CODE (stdin is then data), ``--version`` / ``--help`` run nothing,
+    and any other first word, dash or not, is the script, ``-`` being stdin; with no word jimsh reads stdin."""
+    if not args:
+        return Reading(stdin=True)
+    if args[0] == "-e":
+        return Reading(code=args[1:2])
+    if args[0] in ("--version", "--help"):
+        return Reading()
+    return Reading(stdin=_is_stdin_word(args[0]), script=args[0])
 
 
 def _getopt_reading(args: list[str], valued: frozenset, code_letters: str, stop: str = "") -> tuple:
@@ -176,7 +190,9 @@ def interpreter_reading(family: str, name: str, args: list[str]) -> Reading | No
     if family == "r":
         return _rscript_reading(args) if name.startswith("rscript") else _r_reading(args)
     if family == "tcl":
-        return _tcl_reading(args)
+        return _tcl_reading(args, wish=name.startswith("wish"))
+    if family == "jimsh":
+        return _jimsh_reading(args)
     if family == "expect":
         return _expect_reading(args)
     if family == "lua":

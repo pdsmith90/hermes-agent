@@ -57,7 +57,7 @@ def _quote(code):
 @pytest.mark.parametrize(("name", "family"), [
     ("lua", "lua"), ("lua5.4", "lua"), ("lua54", "lua"), ("luajit", "lua"), ("luajit-2.1", "lua"),
     ("luajit-2.1.0-beta3", "lua"), ("/usr/bin/lua", "lua"), ("tclsh", "tcl"), ("tclsh8.6", "tcl"), ("wish", "tcl"),
-    ("expect", "expect"), ("jimsh", "tcl"), ("Rscript", "r"), ("R", "r"), ("python3", "python"),
+    ("expect", "expect"), ("jimsh", "jimsh"), ("Rscript", "r"), ("R", "r"), ("python3", "python"),
     ("lua-language-server", None), ("luarocks", None), ("wishlist", None), ("rg", None), ("expectation", None),
 ])
 def test_families(name, family):
@@ -72,10 +72,10 @@ def test_families(name, family):
     ("R", "r", ["-f", "a.R", "-e", "x"], "-e"), ("Rscript", "r", ["analysis.R", "-e", "x"], None),
     ("expect", "expect", ["-c", "x"], "-c"), ("expect", "expect", ["-dc", "x"], "-c"),
     ("expect", "expect", ["script.exp"], None), ("tclsh", "tcl", ["script.tcl"], None),
-    # tclsh, wish and jimsh have no code flag, so none of their option words is a bundle holding one
+    # tclsh and wish have no code flag, so none of their option words is a bundle holding one; jimsh's -e is one
     ("tclsh", "tcl", ["-encoding", "utf-8", "build.tcl"], None), ("wish", "tcl", ["-sync", "gui.tcl"], None),
     ("wish", "tcl", ["-colormap", "new", "gui.tcl"], None), ("tclsh", "tcl", ["-c", "x"], None),
-    ("jimsh", "tcl", ["-e", "x"], None),
+    ("jimsh", "jimsh", ["-e", "x"], "-e"),
     # LuaJIT's -O carries its value: the e or c inside it is not -e, and a bare -O takes no separate word
     ("luajit", "lua", ["-Omaxtrace=2000", "run.lua"], None), ("luajit", "lua", ["-O-cse", "run.lua"], None),
     ("luajit", "lua", ["-O3", "run.lua"], None), ("luajit", "lua", ["-O", "-e", "x"], "-e"),
@@ -170,7 +170,7 @@ def test_scripts_queries_and_other_commands_stay_allowed(command, monkeypatch):
 
 @pytest.mark.parametrize("command", [
     "tclsh -encoding utf-8 build.tcl", "wish -sync gui.tcl", "wish -colormap new gui.tcl", "tclsh8.6 -c x.tcl",
-    "jimsh -e x.tcl", "luajit -Omaxtrace=2000 run.lua", "luajit -O-cse run.lua", "luajit -O3 run.lua",
+    "luajit -Omaxtrace=2000 run.lua", "luajit -O-cse run.lua", "luajit -O3 run.lua",
     "luajit -Ocse -Omaxmcode=2048 run.lua",
 ])
 def test_tcl_and_luajit_option_words_are_not_code_flags(command, monkeypatch):
