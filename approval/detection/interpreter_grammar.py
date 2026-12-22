@@ -411,9 +411,11 @@ def _reparsed_list_fetch(text: str):
     from approval.detection.patterns import _STRING_CARRIERS, _carrier_words
     from approval.detection.stdin_programs import _command_with_procsubs
 
+    hint = _carrier_hint_re()
     for start, end, word in _command_words(text):
-        name = _program_name(word)
-        if name not in _STRING_CARRIERS:
+        # Naming a word deobfuscates it, which costs much on a long one; a carrier's name is in it with its quotes
+        # and backslashes taken out (variants carry the ANSI-C and other expansions).
+        if not hint.search(word.translate(_QUOTING_CHARS)) or (name := _program_name(word)) not in _STRING_CARRIERS:
             continue
         command_end = _command_with_procsubs(text, start)[0]
         words = _carrier_words(text, end, command_end)
@@ -423,6 +425,16 @@ def _reparsed_list_fetch(text: str):
             if lists and any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks):
                 return _SpanMatch(start, command_end)
     return None
+
+
+_QUOTING_CHARS = str.maketrans("", "", "\"'\\")
+
+
+@functools.cache
+def _carrier_hint_re() -> "re.Pattern[str]":
+    from approval.detection.patterns import _STRING_CARRIERS
+
+    return re.compile("|".join(map(re.escape, sorted(_STRING_CARRIERS, key=len, reverse=True))), re.IGNORECASE)
 
 
 _SHELL_VALUED = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})

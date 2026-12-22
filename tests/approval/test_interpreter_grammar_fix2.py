@@ -204,6 +204,8 @@ _CARRIER_REPARSE = [
     (f'su -c "arr=($({_FETCH}))" root', _REMOTE),
     (f'su root --command="arr=($({_FETCH}))"', _REMOTE),
     (f'eval "arr=($(echo $({_FETCH})))"', _REMOTE),
+    (f'e"v"al "arr=($({_FETCH}))"', _REMOTE),
+    (f'/bin/ba\\sh -c "arr=($({_FETCH}))"', _REMOTE),
     (f'bash script.sh "arr=($({_FETCH}))"', _ALLOW),
     (f"ssh host 'arr=($({_FETCH}))'", _ALLOW),
     (f'echo "arr=($({_FETCH}))"', _ALLOW),
