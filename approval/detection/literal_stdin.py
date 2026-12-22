@@ -258,16 +258,19 @@ def literal_stdin_programs(command: str):
             yield from _redirected_stdin_texts(reading, argv)
 
 
-# A compound command that a pipe feeds as a whole: a subshell, a brace group or a case (not `((`, arithmetic).
-_GROUP_OPEN_RE = re.compile(r"\s*+(?:\((?!\()|\{(?=\s)|case(?=\s))")
-_GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac)(?=[\s;&|()]|\Z)")
+# A compound command that a pipe feeds as a whole: a subshell, a brace group, a case, an if or a loop (not `((`,
+# arithmetic; fix-2 review F2SF4: the pipe feeds every pipeline head in its body).
+_GROUP_OPEN_RE = re.compile(r"\s*+(?:\((?!\()|\{(?=\s)|(?:case|if|for|while|until|select)(?=\s))")
+_GROUP_CLOSERS = {"{": "}", "case": "esac", "if": "fi", "for": "done", "select": "done", "while": "done",
+                  "until": "done"}
+_GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac|if|fi|for|select|while|until|done)(?=[\s;&|()]|\Z)")
 # Reserved words after which a command starts: the word after them is at a command position too.
-_LEADER_RE = re.compile(r"(?:then|else|elif|if|do|while|until|time|!)(?=[\s;&|()]|\Z)")
+_LEADER_RE = re.compile(r"(?:then|else|elif|do|time|!)(?=[\s;&|()]|\Z)")
 
 
 class _GroupHeads:
-    """Whether a subshell, brace group or case of *command* that a pipe feeds runs a program that reads the
-    group's stdin. The stage split cuts ``| (cd /tmp && sh)`` and ``| { cd /tmp && sh; }`` into stages the pipe
+    """Whether a subshell, brace group, case, if or loop of *command* that a pipe feeds runs a program that reads
+    the group's stdin. The stage split cuts ``| (cd /tmp && sh)`` and ``| { cd /tmp && sh; }`` into stages the pipe
     does not join, though every pipeline head in the group reads what the pipe feeds (item 29). Each head is read
     once, as a ``-c`` payload's head is, and each group's ends are found in one pass, so nested groups cost what
     one does."""
@@ -295,10 +298,11 @@ class _GroupHeads:
 
 
 def _group_ends(command: str) -> dict[int, int]:
-    """Offset of each ``(``, ``{`` and ``case`` of *command* -> the end of the ``)``, ``}`` or ``esac`` that
-    closes it, in one pass. Quotes and substitutions are skipped; a case pattern's ``)`` closes nothing. A word
-    is a keyword only at a command position, the first word of a command or the word after a reserved word that
-    starts one (``echo case`` opens nothing, ``echo }`` closes nothing; fix-2 review F2SF3)."""
+    """Offset of each ``(``, ``{``, ``case``, ``if`` and loop of *command* -> the end of the ``)``, ``}``,
+    ``esac``, ``fi`` or ``done`` that closes it, in one pass. Quotes and substitutions are skipped; a case
+    pattern's ``)`` closes nothing. A word is a keyword only at a command position, the first word of a command
+    or the word after a reserved word that starts one (``echo case`` opens nothing, ``echo }`` closes nothing;
+    fix-2 review F2SF3)."""
     from approval.detection.parser_budget import _scan_shell
 
     opened: list[tuple[int, str]] = []
@@ -318,9 +322,9 @@ def _group_ends(command: str) -> dict[int, int]:
         at_word, command_position = False, bool(leads)
         if word is None:
             continue
-        command_position = word.group() != "case"
-        if word.group() in ("{", "case"):
-            opened.append((i, "}" if word.group() == "{" else "esac"))
+        command_position = word.group() not in ("case", "for", "select")  # a subject or a name follows them
+        if word.group() in _GROUP_CLOSERS:
+            opened.append((i, _GROUP_CLOSERS[word.group()]))
         elif opened and opened[-1][1] == word.group():
             ends[opened.pop()[0]] = word.end()
     return ends

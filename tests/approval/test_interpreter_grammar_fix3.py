@@ -190,3 +190,24 @@ _GROUP_WORDS = [
 @pytest.mark.parametrize(("command", "expected"), _GROUP_WORDS)
 def test_group_words_count_at_a_command_position(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2SF4 compounds: a pipe that feeds `if`, `for`, `while`, `until` or `select` feeds every pipeline head in its
+# body, as it feeds a group's.
+_FED_COMPOUNDS = [
+    ("echo reboot | if true; then sh; fi", _HARDLINE),
+    ("echo reboot | for i in 1; do sh; done", _HARDLINE),
+    ("echo reboot | while true; do sh; break; done", _HARDLINE),
+    ("echo reboot | until false; do sh; break; done", _HARDLINE),
+    ("echo reboot | select x in a; do sh; break; done", _HARDLINE),
+    ("echo reboot | if false; then :; else sh; fi", _HARDLINE),
+    ("echo reboot | while read -r l; do echo \"$l\"; done", _ALLOW),
+    ("echo reboot | for f in a b; do echo \"$f\"; done", _ALLOW),
+    ("echo reboot | if grep -q x; then echo y; fi", _ALLOW),
+    ("echo reboot | case x in *) cat;; esac", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _FED_COMPOUNDS)
+def test_a_pipe_feeds_the_heads_of_a_compound(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
