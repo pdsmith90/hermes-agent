@@ -261,6 +261,8 @@ def literal_stdin_programs(command: str):
 # A compound command that a pipe feeds as a whole: a subshell, a brace group or a case (not `((`, arithmetic).
 _GROUP_OPEN_RE = re.compile(r"\s*+(?:\((?!\()|\{(?=\s)|case(?=\s))")
 _GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac)(?=[\s;&|()]|\Z)")
+# Reserved words after which a command starts: the word after them is at a command position too.
+_LEADER_RE = re.compile(r"(?:then|else|elif|if|do|while|until|time|!)(?=[\s;&|()]|\Z)")
 
 
 class _GroupHeads:
@@ -294,12 +296,14 @@ class _GroupHeads:
 
 def _group_ends(command: str) -> dict[int, int]:
     """Offset of each ``(``, ``{`` and ``case`` of *command* -> the end of the ``)``, ``}`` or ``esac`` that
-    closes it, in one pass. Quotes and substitutions are skipped; a case pattern's ``)`` closes nothing."""
+    closes it, in one pass. Quotes and substitutions are skipped; a case pattern's ``)`` closes nothing. A word
+    is a keyword only at a command position, the first word of a command or the word after a reserved word that
+    starts one (``echo case`` opens nothing, ``echo }`` closes nothing; fix-2 review F2SF3)."""
     from approval.detection.parser_budget import _scan_shell
 
     opened: list[tuple[int, str]] = []
     ends: dict[int, int] = {}
-    word_start = True
+    at_word, command_position = True, True
     for kind, i, j, quote in _scan_shell(command, subst="uq", comments=True):
         char = command[i] if kind == "char" and quote is None else ""
         if char and char in " \t\n;&|()":
@@ -307,12 +311,14 @@ def _group_ends(command: str) -> dict[int, int]:
                 opened.append((i, ")"))
             elif char == ")" and opened and opened[-1][1] == ")":
                 ends[opened.pop()[0]] = j
-            word_start = True
+            at_word, command_position = True, command_position or char not in " \t"
             continue
-        word = _GROUP_WORD_RE.match(command, i) if char and word_start else None
-        word_start = False
+        word = _GROUP_WORD_RE.match(command, i) if char and at_word and command_position else None
+        leads = word is None and char and at_word and command_position and _LEADER_RE.match(command, i)
+        at_word, command_position = False, bool(leads)
         if word is None:
             continue
+        command_position = word.group() != "case"
         if word.group() in ("{", "case"):
             opened.append((i, "}" if word.group() == "{" else "esac"))
         elif opened and opened[-1][1] == word.group():

@@ -170,3 +170,23 @@ def test_awk_slashes_placed_as_gawk_lexes_them(command, expected, monkeypatch):
 ])
 def test_awk_regex_end_counts_brackets_as_gawk(program, end):
     assert interpreter_grammar._awk_regex_end(program, 0) == end
+
+
+# F2SF3: in a group a pipe feeds, `case`, `esac`, `{` and `}` count only at a command position; an argument word
+# opens and closes nothing.
+_GROUP_WORDS = [
+    ("echo reboot | { echo case; sh; }", _HARDLINE),
+    ("echo reboot | ( echo case; sh )", _HARDLINE),
+    ("echo reboot | { echo {; sh; }", _HARDLINE),
+    ("echo reboot | { echo }; sh; }", _HARDLINE),
+    ("echo reboot | ( echo esac; sh )", _HARDLINE),
+    ("echo reboot | { { sh; } }", _HARDLINE),
+    ("echo reboot | { true; case x in x) sh;; esac; }", _HARDLINE),
+    ("echo reboot | { echo case; cat; }", _ALLOW),
+    ("echo reboot | ( echo }; grep x )", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _GROUP_WORDS)
+def test_group_words_count_at_a_command_position(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
