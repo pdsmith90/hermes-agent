@@ -518,13 +518,14 @@ def _detect_hardline_command(command: str) -> tuple:
 # Fork (2026-10-23 review): what may stand between the pipe and the program that runs it.
 # `curl … | sudo bash`, `| env python3`, `| timeout 60 python3`, `|& python3`, `| (python3)`, `| { python3; }` run the
 # remote text exactly as `| bash` / `| python3` do; the rules below missed every one of them once the
-# tirith scanner was gone. A wrapper may carry up to six option/value tokens (`sudo -u root -E`).
+# tirith scanner was gone. Each wrapper takes only its own options and values (`sudo -u root -E`, `timeout 5`,
+# pipe_launchers): the six free words once allowed read `| timeout 5 grep -w lua` as lua (2026-12-22).
 # A closing paren ends a shell's name only after an opening one (`| (sh)`), so a grep alternation
 # such as "(curl|wget|sh)" is not a pipe; a pipe needs space before it after an interpreter for the
 # same reason ("(curl|python3|llama)", the 60-day cron replay's one false hit).
 _REMOTE_PIPE_WRAPPERS_RE = (r"(?:sudo|doas|env|nohup|nice|ionice|stdbuf|command|exec|time|timeout|setsid|"
                              r"chronic|unbuffer|busybox|toybox)")
-_PIPE_INTO = rf"\|&?\s*(?P<sub>\(\s*|\{{\s+)?(?:{_REMOTE_PIPE_WRAPPERS_RE}\b(?:\s+[^\s|;&()]+){{0,6}}?\s+)?(?:[/\w.-]*/)?"
+_PIPE_INTO = rf"\|&?\s*(?P<sub>\(\s*|\{{\s+)?{_PIPE_WRAPPERS_RE}(?:[/\w.-]*/)?"  # 2026-12-22: each wrapper's own grammar
 _PIPE_SHELLS_RE = rf"(?:{_SHELL_NAMES_RE})"
 # Interpreters that execute a program read from stdin when given no script: no argument but options,
 # or `-` / `/dev/stdin` as the script (anything after it is the program's argv).
