@@ -364,10 +364,46 @@ class FetchSubstitutionCommandMatcher:
     def search(self, text: str):
         if not _FETCH_WORD_RE.search(text):
             return None
+        regions = None
         for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
-                return _SpanMatch(start, end)
+                regions = _array_regions(text) if regions is None else regions
+                if not _in_array_list(regions, start):
+                    return _SpanMatch(start, end)
         return None
+
+
+# `NAME=(` / `NAME+=(` (also after declare, local, typeset or readonly): bash stores the words of the list and runs
+# none of them (`ids=($(curl … | jq -r '.[].id'))`); the word walk reads its `(` as a subshell (review MF2).
+_ARRAY_OPEN_RE = re.compile(r"(?<![^\s;&|(){}])[A-Za-z_]\w*+\+?=\Z")
+
+
+def _array_regions(text: str, start: int = 0, end: int | None = None, regions: list | None = None) -> list:
+    """``(open, close, is_array)`` for each array list and each ``$(…)`` / backtick body in *text*, found with
+    the quote state of a real scan (a ``NAME=(`` inside quotes is no list)."""
+    from approval.detection.parser_budget import _scan_shell
+
+    regions = [] if regions is None else regions
+    opened: list[int | None] = []
+    for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
+        if kind == "subst":  # `$(…)` or a backtick (no `${…}`: brace is off)
+            inner = i + (1 if text[i] == "`" else 2)
+            regions.append((inner, j - 1, False))
+            _array_regions(text, inner, j - 1, regions)
+        elif kind == "char" and quote is None and text[i] == "(":
+            # A name longer than the window reads as no list: the words then stay commands (fail closed).
+            opened.append(i + 1 if _ARRAY_OPEN_RE.search(text, max(start, i - 128), i) else None)
+        elif kind == "char" and quote is None and text[i] == ")" and opened:
+            list_start = opened.pop()
+            if list_start is not None:
+                regions.append((list_start, i, True))
+    return regions
+
+
+def _in_array_list(regions: list, position: int) -> bool:
+    """Whether the innermost region holding *position* is an array list."""
+    holding = [(opened, is_array) for opened, closed, is_array in regions if opened <= position < closed]
+    return bool(holding) and max(holding)[1]
 
 
 GRAMMAR_REMOTE_EXEC_RULES = (

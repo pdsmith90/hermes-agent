@@ -64,3 +64,28 @@ _QUOTED_LAUNCHER_WORDS = [
 @pytest.mark.parametrize(("command", "expected"), _QUOTED_LAUNCHER_WORDS)
 def test_a_quoted_launcher_word_does_not_end_the_launcher(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# MF2: the words of an array assignment's list are stored, not run; a fetch substitution at a real command
+# position still runs the fetched words.
+_ARRAYS = [
+    (f"arr=($({_FETCH}))", _ALLOW),
+    (f"declare -a arr=($({_FETCH}))", _ALLOW),
+    (f"local -a a=($({_FETCH}))", _ALLOW),
+    (f"x=( $({_FETCH} | jq -r '.[]') )", _ALLOW),
+    (f"arr+=($({_FETCH}))", _ALLOW),
+    (f'ids=( $({_FETCH} | jq -r ".[].id") )', _ALLOW),
+    (f"arr=(\n  $({_FETCH})\n)", _ALLOW),
+    (f'typeset -a t=( "$({_FETCH})" )', _ALLOW),
+    (f"(cmd; $({_FETCH}))", _REMOTE),
+    (f"(true; $({_FETCH}))", _REMOTE),
+    (f"f() {{ $({_FETCH}); }}", _REMOTE),
+    (f"arr=($( $({_FETCH}) ))", _REMOTE),
+    (f"arr=(a); $({_FETCH})", _REMOTE),
+    (f"echo 'x=(' ; $({_FETCH}) ; echo ')'", _REMOTE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _ARRAYS)
+def test_an_array_list_runs_none_of_its_words(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
