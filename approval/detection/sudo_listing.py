@@ -33,10 +33,14 @@ _PARAM_DEFAULT_RE = re.compile(r"\$\{[A-Za-z_]\w*:?[-=](.*)\}")
 # `x=$(…)` / `x="$(…)"` / ``x=`…` ``: an assignment whose value is one command substitution.
 _ASSIGNED_RE = re.compile(r"([A-Za-z_]\w*)=(?=\"?(?:\$\(|`))")
 _DECLARING_RE = re.compile(r"(?:^|\s)(?:export|local|declare|typeset|readonly)(?:\s+[-+]\w+)*\s+\Z")
-# An output redirection: `> f`, `N> f`, `N>> f`, `&> f`, `&>> f`, and a duplicate or close, `N>&M`, `>&-`. The
-# words after `>&` that are not a descriptor (`>&f`) are not read as a file.
-_REDIRECT_RE = re.compile(r"(?:&(?P<both>>)|(?<![\w$])(?P<fd>\d+)>|(?<![<>&])>)>?(?P<dup>&)?\s*(?![>(])"
+# A redirection and its word: `> f`, `N> f`, `N>> f`, `N>| f`, `&> f`, `&>> f`, `N< f`, `N<> f`, a duplicate, move
+# or close (`N>&M`, `N>&M-`, `N>&-`, `N<&M`), and a here-document or here-string (`<<`, `<<<`). A process
+# substitution is not a word here.
+_REDIRECT_RE = re.compile(r"(?:(?<![\w$])(?P<fd>\d+)|(?<![<>&]))(?P<op>&>>?|>>|>\||>&|<<<|<<-?|<>|<&|[<>])\s*(?![>(])"
                           r"(?P<word>[^\s;&|<>()]+)")
+# A path that opens a descriptor of the stage itself; any other /proc or /dev/fd path is one the reading cannot place.
+_DESCRIPTOR_PATH_RE = re.compile(r"/dev/(?P<std>stdin|stdout|stderr)|/(?:dev|proc/(?:self|thread-self))/fd/(?P<fd>\d+)")
+_STANDARD_FDS = {"stdin": "0", "stdout": "1", "stderr": "2"}
 # A file name the flow reading finds as one run of these characters; any other name is matched as written.
 _PLAIN_WORD_RE = re.compile(r"[\w./~-]+")
 # A shell option that may be -n (noexec): only then does the flow reading look for a shell that runs nothing.
@@ -653,21 +657,45 @@ def _file_flows(command: str, evals: int):
 
 def _stdout_files(stage: str) -> list[str]:
     """The files that the stdout of *stage* goes to at some step of its redirections, read left to right as
-    the shell applies them: ``> f``, ``> f 2>&1``, ``2>&1 > f``, ``&> f`` and ``2> f 1>&2`` write the listing to
-    ``f``; ``2> f`` and ``2>> f`` give it stderr only (FB2)."""
-    fds: dict[str, str | None] = {}
-    files = []
+    the shell applies them: ``> f``, ``> f 2>&1``, ``2>&1 > f``, ``&> f``, ``2> f 1>&2`` and ``2> f 1>&2-``
+    write the listing to ``f``; ``2> f``, ``2>> f`` and ``2> f > /dev/null`` give it stderr only (FB2). A path
+    naming a descriptor (``/dev/stderr``, ``/dev/fd/N``, ``/proc/self/fd/N``) is that descriptor's file at that
+    step. When stdout may point to a descriptor the reading cannot place (``> /proc/$$/fd/2``, ``>&$n``, ``>
+    $log``), every file of the stage counts (fix review MF2)."""
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection
+
+    unknown = object()  # what a descriptor points to when it may be any file of the stage
+    fds: dict[str, object] = {}  # descriptor -> the file word it points to; None: no file of this stage
+    files, words, unplaced = [], [], False
+
+    def target(word: str) -> object:
+        name = _deobfuscate_shell_word_for_detection(word)
+        path = re.sub(r"\A/+", "/", os.path.normpath(name)) if name.startswith("/") else name
+        if not re.search(r"[$`*?\[]", name) and (descriptor := _DESCRIPTOR_PATH_RE.fullmatch(path)):
+            return fds.get(_STANDARD_FDS.get(descriptor.group("std"), descriptor.group("fd")))
+        words.append(word)
+        # A word that may expand to a descriptor path, or a /proc or /dev/fd path not of this process's own.
+        return unknown if re.search(r"[$`*?\[]", name) or path.startswith(("/proc/", "/dev/fd/")) else word
+
     for match in _REDIRECT_RE.finditer(stage):
-        fd, word = match.group("fd") or "1", match.group("word")
-        if match.group("both"):
-            fds["1"] = fds["2"] = word
-        elif not match.group("dup"):
-            fds[fd] = word
-        elif word == "-" or word.isdigit():
-            fds[fd] = fds.get(word)
-        if fds.get("1") is not None:
+        op, word = match.group("op"), match.group("word")
+        fd = match.group("fd") or ("0" if op[0] == "<" else "1")
+        if op.startswith("<<"):
+            fds[fd] = None  # a here-document's text
+        elif op in (">&", "<&") and (move := re.fullmatch(r"(\d+)(-?)|-", word)):
+            fds[fd] = fds.get(move.group(1)) if move.group(1) else None
+            if move.group(2):
+                fds[move.group(1)] = None
+        elif op in ("&>", "&>>") or (op == ">&" and not match.group("fd")):  # `>&f` is `&> f`
+            fds["1"] = target(word)
+            fds["2"] = fds["1"]
+        else:  # `N>&f` is an error; read it as `N> f`
+            fds[fd] = target(word)
+        if fds.get("1") is unknown:
+            unplaced = True
+        elif fds.get("1") is not None:
             files.append(fds["1"])
-    return files
+    return files + words if unplaced else files
 
 
 def _canonical(listed: str) -> str:

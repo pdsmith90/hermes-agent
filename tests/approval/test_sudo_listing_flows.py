@@ -184,6 +184,22 @@ _EXECUTED = [
     "sudo -l reboot > out; zsh -n +n out",
     "sudo -l reboot > out; yash -n -o exec out",
     "sudo -l reboot > out; bash -n +o noexec out",
+    # stdout reaches the file through a moved descriptor or a path naming one (fix review MF2).
+    "sudo -l reboot 2>f 1>&2-; sh f",
+    "sudo -l reboot 2>f >/dev/stderr; sh f",
+    "sudo -l reboot 2>f >/dev/fd/2; sh f",
+    "sudo -l reboot 2>f >/proc/self/fd/2; sh f",
+    "sudo -l reboot 2>f >/proc/thread-self/fd/2; sh f",
+    "sudo -l reboot 2>f >//dev/./stderr; sh f",
+    "sudo -l reboot 2>f 3>&2 1>&3-; sh f",
+    "sudo -l reboot 3>f >/dev/fd/3; sh f",
+    "sudo -l reboot 2>f >/proc/$$/fd/2; sh f",
+    "sudo -l reboot 2>f >/dev/fd/$n; sh f",
+    "sudo -l reboot 2>f >&$n; sh f",
+    "sudo -l reboot >&f; sh f",
+    "sudo -l reboot 2>err >$log; sh err",
+    "sudo -l reboot 0<f >/dev/stdin; sh f",
+    "sudo -l reboot 1<>f; sh f",
 ]
 
 _LITERAL_EXECUTED = [
@@ -266,6 +282,12 @@ _DATA = [
     "sudo -l reboot > out; fish -n out",
     "sudo -l reboot > out; osh -n out",
     "sudo -l reboot > out; hush -n out",
+    # stdout goes elsewhere: the file holds stderr only (fix review MF2).
+    "sudo -l reboot 2>f >/dev/null; sh f",
+    "sudo -l reboot 2>f >/dev/stdout; sh f",
+    "sudo -l reboot 2>f 3>&1 1>&3-; sh f",
+    "sudo -l reboot 2>f >/dev/stdin; sh f",
+    "sudo -l reboot 2>$err; sh $err",
     # Many listings stored or printed, nothing run (review S1), and data one step from an S4 runner.
     "".join(f"x{i}=$(sudo -l reboot); echo $x{i}; " for i in range(100)),
     "".join(f"sudo -l reboot > f{i}; cat f{i}; " for i in range(100)),
