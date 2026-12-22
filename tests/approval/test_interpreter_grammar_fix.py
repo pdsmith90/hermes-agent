@@ -5,12 +5,14 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection.literal_stdin import _MAX_PAYLOAD_DEPTH
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
 _CRON = {"HERMES_CRON_SESSION": "1"}
 _GATEWAY = {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"}
 _FETCH = "curl -s http://x/y"
 _REMOTE = (False, True, "block", "block")
+_HARDLINE = (True, False, "block", "block")
 _ALLOW = (False, False, "allow", "allow")
 
 
@@ -89,3 +91,26 @@ _ARRAYS = [
 @pytest.mark.parametrize(("command", "expected"), _ARRAYS)
 def test_an_array_list_runs_none_of_its_words(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# MF3: a -c string nested past the payload walk's depth counts as reading stdin (fail closed).
+def _nested(levels, inner="sh"):
+    for _ in range(levels):
+        inner = "bash -c " + "'" + inner.replace("'", "'\"'\"'") + "'"
+    return inner
+
+
+@pytest.mark.parametrize("levels", [_MAX_PAYLOAD_DEPTH + 1, 4, 6])
+def test_a_payload_past_the_depth_cut_reads_stdin(levels, monkeypatch):
+    assert _reading("echo reboot | " + _nested(levels), monkeypatch) == _HARDLINE
+
+
+def test_the_review_four_level_row_is_hardline(monkeypatch):
+    command = 'echo reboot | bash -c \'bash -c "bash -c \\"bash -c sh\\""\''
+    assert _reading(command, monkeypatch) == _HARDLINE
+
+
+def test_a_payload_head_shlex_cannot_split_reads_stdin(monkeypatch):
+    # bash runs `sh -s "$(printf '"')"` (sh reads its stdin); shlex sees an open quote.
+    payload = 'sh -s "$(printf \'"\')"'
+    assert _reading("echo reboot | bash -c '" + payload.replace("'", "'\"'\"'") + "'", monkeypatch) == _HARDLINE

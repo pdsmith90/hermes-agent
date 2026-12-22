@@ -98,7 +98,8 @@ def _reads_stdin_program(argv: list[str], rcfile: bool = True, depth: int = 0) -
     # it and the stdin reading stays); the shell's own grammar adds the commands it runs (`fish -c ls -c bash`).
     found, _ = _bash_exec_payload(argv[1:])
     payload = _bash_exec_payload(argv[1:], name)[1] if found else None
-    if payload and depth < _MAX_PAYLOAD_DEPTH and _payload_reads_stdin(payload, depth + 1):
+    # Past the depth cut the payload is not read, and counts as reading stdin (fail closed, review MF3).
+    if payload and (depth >= _MAX_PAYLOAD_DEPTH or _payload_reads_stdin(payload, depth + 1)):
         return True
     word = _script_word(argv, rcfile)
     if found and word is not None and argv[word - 1] in _RCFILE_OPTIONS and is_stdin_path(argv[word]):
@@ -110,13 +111,19 @@ _MAX_PAYLOAD_DEPTH = 3
 
 
 def _payload_reads_stdin(payload: str, depth: int) -> bool:
-    """Whether a command of *payload* that heads its pipeline (the shell's own stdin reaches it) runs stdin."""
+    """Whether a command of *payload* that heads its pipeline (the shell's own stdin reaches it) runs stdin. A
+    head that shlex cannot split (bash still may: `sh -s "$(printf '"')"`) counts as reading it when it names a
+    program that may (fail closed)."""
     from approval.detection.patterns import _shell_segment_tokens
 
     stages = _pipeline_stages(payload)
-    return any(stage is not None and (index == 0 or stages[index - 1] is None)
-               and _reads_stdin_program(_shell_segment_tokens(stage, 0) or [], True, depth)
-               for index, stage in enumerate(stages))
+    for index, stage in enumerate(stages):
+        if stage is None or (index and stages[index - 1] is not None):
+            continue
+        tokens = _shell_segment_tokens(stage, 0)
+        if _reads_stdin_program(tokens, True, depth) if tokens is not None else _MAY_FEED_SHELL_RE.search(stage):
+            return True
+    return False
 
 
 def _interactive(argv: list[str]) -> bool:
