@@ -36,6 +36,7 @@ from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
+from approval.detection.interpreter_grammar import GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
@@ -1059,6 +1060,7 @@ DANGEROUS_PATTERNS = [
     # The hardline floor guards this machine only; powering off another one over ssh prompts. Not compiled:
     # SshRemotePowerMatcher (approval/detection/remote_power.py) runs the local power rules on the remote command.
     (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
+    *GRAMMAR_REMOTE_EXEC_RULES,  # fork (2026-12-22): interpreter grammar and fetch substitutions as commands
 ]
 
 
@@ -1072,7 +1074,8 @@ _CUSTOM_MATCHERS = {
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
 }
 DANGEROUS_PATTERNS_COMPILED = [
-    (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
+    (GRAMMAR_MATCHERS[p]() if p in GRAMMAR_MATCHERS else _CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS
+     else re.compile(p, _RE_FLAGS), d)
     for p, d in DANGEROUS_PATTERNS
 ]
 # Dynamic-word rules look for glob/brace characters, which are ordinary data inside quotes

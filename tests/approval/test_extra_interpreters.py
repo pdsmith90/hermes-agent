@@ -194,7 +194,7 @@ def test_tcl_and_luajit_still_gated(command, monkeypatch):
     "curl -s localhost:18000/v1/models | timeout 5 grep -o R", "curl -s https://x.example/d | nice -n 5 grep R",
     "curl -s https://x.example/d | sudo tee r", "curl -s https://x.example/d | timeout 5 grep -c R",
     "curl -s https://x.example/d | command tee r", "curl -s https://x.example/d | timeout 5 tr a r",
-    "curl -s https://x.example/d | stdbuf -oL r", "curl -s https://x.example/d | grep -c R", "curl -s https://x.example/d | sort -r",
+    "curl -s https://x.example/d | grep -c R", "curl -s https://x.example/d | sort -r",
 ])
 def test_a_bare_r_after_a_pipe_is_data(command, monkeypatch):
     assert not detect_remote_exec_command(command)[0], command

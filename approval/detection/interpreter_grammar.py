@@ -1,0 +1,376 @@
+"""Invocation grammar of the interpreters hardening round 2 added, for the remote-exec floor (fork, 2026-12-22).
+
+The regex rules in :mod:`approval.detection.patterns` read an interpreter's options as dash words and stop at
+the first word that is not one. That is right for python or node, but these interpreters read their argv
+another way, so the regexes missed forms that run remote text:
+
+* **R** (``R [options] [< infile]``, "An Introduction to R", B.1) runs its stdin unless ``-f FILE`` /
+  ``--file=FILE`` (``-`` is stdin) or ``-e EXPR`` gives the program; a word that is not an option is no
+  script (R ignores it), ``--args`` skips the rest of the line, and ``R CMD …`` runs a tool. ``Rscript [options]
+  FILE`` runs FILE, ``-`` being stdin.
+* **tclsh / wish / jimsh** (tclsh(1): ``tclsh ?-encoding name? ?fileName arg …?``) take the script from the
+  first word, or the third after ``-encoding NAME``; with none they read stdin. Any other dash word is no
+  option and leaves no script: the program is stdin.
+* **expect** (expect(1): ``expect [-dDinN] [-c cmds] [[-f|-b] cmdfile] [args]``, getopt) takes values for
+  ``-c``, ``-D``, ``-f`` and ``-b``; ``-`` names stdin, and ``-i`` is assumed when neither a cmdfile nor
+  ``-c`` is given, so it then reads its commands from stdin.
+* **lua / luajit** (Lua 5.4 manual §7, LuaJIT "Running"): ``-e`` and ``-l`` (and LuaJIT's ``-j``) take a value,
+  attached or the next word; ``-O…`` carries its own; ``-b`` saves bytecode and runs nothing. With no script,
+  no ``-e`` and no ``-v``, or with ``-i`` or the script ``-``, they run stdin.
+
+:func:`interpreter_reading` reads one argv by that grammar. Three floor rules use it: the pipe into such an
+interpreter (``curl … | R --no-save``, ``| tclsh8.6 -encoding utf-8``), the script given as a process
+substitution (``R --file=<(curl …)``, ``tclsh -encoding utf-8 <(curl …)``), and for every interpreter family a
+code option whose value is a fetch's command substitution (``expect -D 1 -c "$(curl …)"``). A command word that
+is itself such a substitution (``$(curl …)``, ``"$(curl …)"``, `` `curl …` ``) runs the fetched words as a
+command, like ``eval "$(curl …)"`` (decision 78). Heuristic hardening, not a security boundary.
+"""
+
+import re
+
+GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "expect", "r"})
+_STDIN_SCRIPT_WORDS = frozenset({"-"})
+# R's options that take the next word as their value (the rest attach it with `=`).
+_R_VALUED = frozenset({"-f", "-e", "-d", "-g"})
+_RSCRIPT_VALUED = frozenset({"-e"})
+_R_NO_PROGRAM = frozenset({"--version", "--help", "-h"})
+_EXPECT_VALUED = frozenset("cDfb")
+_LUA_VALUED = frozenset("elj")
+# Only the leading word of a value is read: an option, an assignment or nothing else before a fetch substitution.
+_FETCH_SUBST_RE = re.compile(r"""\s*["']?\s*(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])""", re.IGNORECASE)
+_FETCH_WORD_RE = re.compile(r"(?<![\w-])(?:curl|wget)(?![\w-])", re.IGNORECASE)
+_PROCSUB_WORD_RE = re.compile(r"@@psub(\d+)@@")
+
+# Placeholder patterns: patterns.DANGEROUS_PATTERNS_COMPILED swaps in the matcher each one names. Each string
+# only feeds the legacy approval-key alias there.
+GRAMMAR_PIPE_RULE = "interpreter grammar: remote text piped to the program"
+GRAMMAR_PROCSUB_RULE = "interpreter grammar: remote script as a process substitution"
+GRAMMAR_CODE_VALUE_RULE = "interpreter grammar: remote code as an option value"
+FETCH_SUBST_COMMAND_RULE = "command word is a fetch's command substitution"
+
+
+class Reading:
+    """What an interpreter's argv runs: *stdin* (the program is its stdin), *script* (the word naming the
+    script file, or None) and *code* (option values that are code)."""
+
+    __slots__ = ("code", "script", "stdin")
+
+    def __init__(self, stdin: bool = False, script: str | None = None, code: list[str] | None = None):
+        self.stdin, self.script, self.code = stdin, script, code or []
+
+
+def _is_stdin_word(word: str) -> bool:
+    from approval.detection.stdin_programs import is_stdin_path
+
+    return word in _STDIN_SCRIPT_WORDS or is_stdin_path(word)
+
+
+def _r_reading(args: list[str]) -> Reading:
+    """R's front end: stdin is the program unless -f / --file= names another file or -e gives the code."""
+    if args and args[0].lower() == "cmd":
+        return Reading()
+    script, code, index = None, [], 0
+    while index < len(args):
+        word = args[index]
+        if word == "--args":
+            break
+        option, equals, value = word.partition("=")
+        if word in _R_VALUED or (equals and option in ("--file", "--debugger", "--gui")):
+            if not equals:
+                value = args[index + 1] if index + 1 < len(args) else ""
+                index += 1
+            if option in ("-f", "--file"):
+                script = value
+            elif option == "-e":
+                code.append(value)
+        elif word in _R_NO_PROGRAM:
+            return Reading(code=code)
+        index += 1
+    if code and script is None:
+        return Reading(code=code)
+    return Reading(stdin=script is None or _is_stdin_word(script), script=script, code=code)
+
+
+def _rscript_reading(args: list[str]) -> Reading:
+    """Rscript: ``-e EXPR`` gives the code, else the first word that is not an option is the file (``-`` is
+    stdin); with neither, Rscript prints its usage."""
+    code, script, index = [], None, 0
+    while index < len(args):
+        word = args[index]
+        if word in _RSCRIPT_VALUED:
+            code.append(args[index + 1] if index + 1 < len(args) else "")
+            index += 2
+            continue
+        if word == "--" or word == "-" or not word.startswith("-"):
+            script = args[index + 1] if word == "--" and index + 1 < len(args) else (None if word == "--" else word)
+            break
+        index += 1
+    if code or script is None:
+        return Reading(code=code)
+    return Reading(stdin=_is_stdin_word(script), script=script)
+
+
+def _tcl_reading(args: list[str]) -> Reading:
+    """tclsh / wish / jimsh: the script is the first word, or the third after `-encoding NAME`; a leading dash
+    word other than that leaves none, and the program is then stdin. wish takes `-file NAME` too."""
+    if len(args) > 2 and args[0] == "-encoding" and not args[2].startswith("-"):
+        script = args[2]
+    elif args and not args[0].startswith("-"):
+        script = args[0]
+    elif len(args) > 1 and len(args[0]) > 1 and "-file".startswith(args[0]) and not args[1].startswith("-"):
+        script = args[1]
+    else:
+        script = None
+    return Reading(stdin=script is None or _is_stdin_word(script), script=script)
+
+
+def _getopt_reading(args: list[str], valued: frozenset, code_letters: str, stop: str = "") -> tuple:
+    """``(script, code, letters)`` for a getopt grammar: the first operand, the values of *code_letters*, and
+    every option letter seen. A letter in *stop* ends the walk with no script (LuaJIT's ``-b``)."""
+    script, code, letters, index = None, [], set(), 0
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            return (args[index + 1] if index + 1 < len(args) else script), code, letters
+        if not word.startswith("-") or word == "-":
+            return word, code, letters
+        for position, letter in enumerate(word[1:], start=1):
+            letters.add(letter)
+            if letter in stop:
+                return None, code, letters
+            if letter in valued:
+                value = word[position + 1:]
+                if not value and index + 1 < len(args):
+                    index += 1
+                    value = args[index]
+                if letter in code_letters:
+                    code.append(value)
+                elif letter in "fb":
+                    script = value  # expect's -f / -b FILE; options may still follow it
+                break
+        index += 1
+    return script, code, letters
+
+
+def _expect_reading(args: list[str]) -> Reading:
+    script, code, letters = _getopt_reading(args, _EXPECT_VALUED, "c")
+    if "v" in letters:
+        return Reading(code=code)
+    stdin = "i" in letters or (script is None and not code) or (script is not None and _is_stdin_word(script))
+    return Reading(stdin=stdin, script=script, code=code)
+
+
+def _lua_reading(args: list[str]) -> Reading:
+    script, code, letters = _getopt_reading(args, _LUA_VALUED, "e", stop="b")
+    if "b" in letters:
+        return Reading()
+    stdin = ("i" in letters or (script is None and not code and "v" not in letters)
+             or (script is not None and _is_stdin_word(script)))
+    return Reading(stdin=stdin, script=script, code=code)
+
+
+def interpreter_reading(family: str, name: str, args: list[str]) -> Reading | None:
+    """The :class:`Reading` of *args* for the interpreter *name* of *family*, or None for a family this module
+    does not read."""
+    if family == "r":
+        return _rscript_reading(args) if name.startswith("rscript") else _r_reading(args)
+    if family == "tcl":
+        return _tcl_reading(args)
+    if family == "expect":
+        return _expect_reading(args)
+    if family == "lua":
+        return _lua_reading(args)
+    return None
+
+
+def _exec_flag_value(family: str, args: list[str]) -> str | None:
+    """The value of the first code option (``patterns._INTERPRETER_EXEC_FLAGS``) in *args*: the next word, or
+    what is attached with ``=`` or to a short option."""
+    from approval.detection.patterns import _INTERPRETER_EXEC_FLAGS, _INTERPRETER_WITH_ARG
+
+    flags, with_arg = _INTERPRETER_EXEC_FLAGS[family], _INTERPRETER_WITH_ARG[family]
+    index = 0
+    while index < len(args):
+        word = args[index]
+        option, equals, value = word.partition("=")
+        if word == "--" or not word.startswith("-"):
+            return None
+        if option in flags:
+            return value if equals else (args[index + 1] if index + 1 < len(args) else None)
+        short = next((f"-{letter}" for letter in word[1:] if f"-{letter}" in flags), None) \
+            if not word.startswith("--") and len(word) > 2 else None
+        if short is not None:
+            rest = word[word.index(short[1]) + 1:]
+            return rest or (args[index + 1] if index + 1 < len(args) else None)
+        index += 2 if option in with_arg and not equals else 1
+    return None
+
+
+def _command_argv(text: str, start: int):
+    """``(values, procsubs, stdin_procsub, stdin_replaced)`` for the command whose program word starts at
+    *start*: its words after the program, each top-level ``<(…)`` word replaced by ``@@psubN@@`` (*procsubs*
+    holds their bodies), the body fed as stdin by ``< <(…)``, and whether another input redirection or a
+    here-document replaces stdin."""
+    from approval.detection.patterns import _carrier_words, _mask_quoted_prose
+    from approval.detection.stdin_programs import _command_with_procsubs
+
+    end, spans = _command_with_procsubs(text, start)
+    pieces, bodies, cursor = [], [], start
+    for opened, closed in spans:
+        pieces.append(text[cursor:opened])
+        if text[opened] == "<":
+            pieces.append(f"@@psub{len(bodies)}@@")
+            bodies.append(text[opened + 2:closed - 1])
+        else:
+            pieces.append(" " * (closed - opened))
+        cursor = closed
+    pieces.append(text[cursor:end])
+    command = "".join(pieces)
+    stdin_procsub, stdin_replaced = None, False
+    for redirect in re.finditer(r"(?<![\w&<>])(\d*)(<<?<?|<>)(?!&)\s*(@@psub(\d+)@@)?", _mask_quoted_prose(command)):
+        if redirect.group(1) not in ("", "0"):
+            continue
+        if redirect.group(3):
+            stdin_procsub = bodies[int(redirect.group(4))]
+        else:
+            stdin_replaced = True
+    values = [value for _, _, value in _carrier_words(command, 0, len(command))[1:]]
+    return values, bodies, stdin_procsub, stdin_replaced
+
+
+def _program_name(word: str) -> str:
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection
+
+    return re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower().removesuffix(".exe")
+
+
+def _fetches(body: str) -> bool:
+    from approval.detection.stdin_programs import PROCSUB_FETCH
+
+    return bool(re.match(PROCSUB_FETCH, "(" + body))
+
+
+class _SpanMatch:
+    """The truthy result a matcher's ``search`` returns: where the match starts."""
+
+    def __init__(self, start: int, end: int):
+        self._span = (start, end)
+
+    def start(self) -> int:
+        return self._span[0]
+
+    def end(self) -> int:
+        return self._span[1]
+
+    def span(self) -> tuple[int, int]:
+        return self._span
+
+
+class GrammarPipeMatcher:
+    """``curl … | [wrappers] R --no-save``: an interpreter of :data:`GRAMMAR_FAMILIES` straight after a pipe
+    from a fetch (behind the launchers ``patterns._PIPE_WRAPPERS_RE`` knows) whose argv reads its program from
+    stdin. The sink is found on quote-masked text unless a shell carrier makes quoted text code."""
+
+    def search(self, text: str):
+        from approval.detection.patterns import (
+            _PIPE_FETCH_RE, _PIPE_ONLY_OPERATOR_RE, _contains_shell_carrier, _interpreter_family, _mask_quoted_prose)
+        from approval.detection.pipe_launchers import _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE
+
+        fetch = _PIPE_FETCH_RE.search(text)
+        if fetch is None or "|" not in text[fetch.end():]:
+            return None
+        sink_re = _sink_re(_PIPE_WRAPPERS_RE, _PIPE_PATH_PREFIX_RE)
+        located = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
+        for operator in _PIPE_ONLY_OPERATOR_RE.finditer(located, fetch.end()):
+            if located[operator.start()] != "|":
+                continue
+            sink = sink_re.match(located, operator.end())
+            if sink is None:
+                continue
+            name = _program_name(text[sink.start("name"):sink.end("name")])
+            family = _interpreter_family(name)
+            if family not in GRAMMAR_FAMILIES:
+                continue
+            values, _, stdin_procsub, replaced = _command_argv(text, sink.start("name"))
+            reading = interpreter_reading(family, name, values)
+            if reading is not None and reading.stdin and not replaced and stdin_procsub is None:
+                return _SpanMatch(operator.start(), sink.end())
+        return None
+
+
+_SINK_RES: dict = {}
+
+
+def _sink_re(wrappers: str, path_prefix: str) -> "re.Pattern[str]":
+    if "re" not in _SINK_RES:
+        _SINK_RES["re"] = re.compile(
+            rf"(?:[({{]\s*+)*+{wrappers}['\"]?(?P<name>{path_prefix}[\w.+-]++)['\"]?(?=[\s;&|<>)`]|$)", re.IGNORECASE)
+    return _SINK_RES["re"]
+
+
+class GrammarCommandMatcher:
+    """The rules that read an interpreter's own command: a process substitution of a fetch that is the script
+    (or the stdin a stdin-reading argv runs) of an interpreter of :data:`GRAMMAR_FAMILIES`, and, for every
+    interpreter family, a code option whose value opens with a fetch's command substitution."""
+
+    def __init__(self, procsub: bool):
+        self._procsub = procsub
+
+    def search(self, text: str):
+        from approval.detection.patterns import _interpreter_family, _iter_shell_command_word_spans
+
+        if not _FETCH_WORD_RE.search(text):
+            return None
+        for start, end, word in _iter_shell_command_word_spans(text):
+            name = _program_name(word)
+            family = _interpreter_family(name)
+            if family is None or (self._procsub and family not in GRAMMAR_FAMILIES):
+                continue
+            values, bodies, stdin_procsub, _ = _command_argv(text, start)
+            if not self._procsub:
+                value = _exec_flag_value(family, values)
+                reading = interpreter_reading(family, name, values)
+                codes = [value] if value is not None else []
+                codes += reading.code if reading is not None else []
+                if any(_FETCH_SUBST_RE.match(code) for code in codes):
+                    return _SpanMatch(start, end)
+                continue
+            reading = interpreter_reading(family, name, values)
+            if reading is None:
+                continue
+            script = _PROCSUB_WORD_RE.fullmatch(reading.script or "")
+            if script and _fetches(bodies[int(script.group(1))]):
+                return _SpanMatch(start, end)
+            if reading.stdin and stdin_procsub is not None and _fetches(stdin_procsub):
+                return _SpanMatch(start, end)
+        return None
+
+
+class FetchSubstitutionCommandMatcher:
+    """A command word that is a fetch's command substitution (``$(curl …)``, ``"$(curl …)"``, `` `curl …` ``,
+    also behind wrappers): the shell runs the fetched words as a command, and ``$(curl …)`` printing ``sh -c
+    '…'`` runs any shell code. Single quotes make it a literal name, which runs nothing fetched."""
+
+    def search(self, text: str):
+        from approval.detection.patterns import _iter_shell_command_word_spans
+
+        if not _FETCH_WORD_RE.search(text):
+            return None
+        for start, end, word in _iter_shell_command_word_spans(text):
+            if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
+                return _SpanMatch(start, end)
+        return None
+
+
+GRAMMAR_REMOTE_EXEC_RULES = (
+    (GRAMMAR_PIPE_RULE, "pipe remote content to an interpreter"),
+    (GRAMMAR_PROCSUB_RULE, "execute remote script via process substitution"),
+    (GRAMMAR_CODE_VALUE_RULE, "execute remote content via command substitution"),
+    (FETCH_SUBST_COMMAND_RULE, "execute remote content via command substitution"),
+)
+GRAMMAR_MATCHERS = {
+    GRAMMAR_PIPE_RULE: GrammarPipeMatcher,
+    GRAMMAR_PROCSUB_RULE: lambda: GrammarCommandMatcher(procsub=True),
+    GRAMMAR_CODE_VALUE_RULE: lambda: GrammarCommandMatcher(procsub=False),
+    FETCH_SUBST_COMMAND_RULE: FetchSubstitutionCommandMatcher,
+}
