@@ -52,12 +52,18 @@ def _r_cmd_launcher_re() -> str:
     or -g / -d / -f / -e (--gui, --debugger) with its value. A newline ends the command (a backslash-newline
     continues it), and the collapsed-whitespace detection variant turns it into a space, so taking any word let a
     later line's CMD make R a launcher (fix review FSF3). R.sh.in consumes the value of -g and -d only: after -f
-    or -e a CMD is still CMD."""
+    or -e a CMD is still CMD. A plain word, which R ignores (`R x CMD sh` runs Rcmd), counts before the first
+    -f, -e or --file= only (fix-2 review item 32): with no program option R runs its stdin, so a later line's
+    CMD changes nothing there, and with one the collapsed variant cannot tell such a word from the next line."""
     ws = r"(?:[^\S\n]|\\\n)++"
-    valued = (rf"(?:(?-i:-[gd])|--gui|--debugger){ws}{_PIPE_WORD_RE}"
-              rf"|(?-i:-[fe]){ws}(?!['\"]?CMD(?![^\s|;&<>])){_PIPE_WORD_RE}")
-    option = rf"(?!['\"]?--args(?![^\s|;&<>]))(?=['\"]?-){_PIPE_WORD_RE}"
-    return rf"R(?:{ws}(?>{valued}|{option}|{_PIPE_BLANK_WORD_RE}))*+{ws}CMD(?:{ws}BATCH(?:{ws}-{_PIPE_WORD_RE})*+)?"
+    end = r"(?![^\s|;&<>])"
+    gd = rf"(?:(?-i:-[gd])|--gui|--debugger){ws}{_PIPE_WORD_RE}"
+    program = rf"(?:(?-i:-[fe])(?:{ws}(?!['\"]?CMD{end}){_PIPE_WORD_RE})?|--file=[^\s|;&<>]*+)"
+    option = rf"(?!['\"]?--args{end})(?=['\"]?-){_PIPE_WORD_RE}"
+    plain = rf"(?!['\"]?(?:CMD|RHOME){end})(?=['\"]?[^\s'\"-]){_PIPE_WORD_RE}"
+    before = rf"(?:{ws}(?>{gd}|(?!{program}{end}){option}|{_PIPE_BLANK_WORD_RE}|{plain}))*+"
+    after = rf"(?:{ws}{program}(?:{ws}(?>{gd}|{program}|{option}|{_PIPE_BLANK_WORD_RE}))*+)?"
+    return rf"R{before}{after}{ws}CMD(?:{ws}BATCH(?:{ws}-{_PIPE_WORD_RE})*+)?"
 
 
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
