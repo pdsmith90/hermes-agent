@@ -211,3 +211,23 @@ _FED_COMPOUNDS = [
 @pytest.mark.parametrize(("command", "expected"), _FED_COMPOUNDS)
 def test_a_pipe_feeds_the_heads_of_a_compound(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2SF4 case arms: a case arm opens after the case's `in` or after `;;` / `;&` / `;;&`, with blanks and newlines
+# between, as a case is usually written.
+_CASE_ARMS = [
+    ("echo reboot | case x in\n  x) sh ;;\nesac", _HARDLINE),
+    ("echo reboot | case x in\n  y) true ;;\n  x) sh ;;\nesac", _HARDLINE),
+    ("echo reboot | case x in\n  y) true ;&\n  x) sh ;;\nesac", _HARDLINE),
+    ("echo reboot | case x in\n  (x) sh ;;\nesac", _HARDLINE),
+    ("echo reboot | bash -c 'case x in\n  x) sh ;;\nesac'", _HARDLINE),
+    ("echo reboot | bash -c 'case x in\n  y) true ;;\n  x) sh ;;\nesac'", _HARDLINE),
+    ("echo reboot | bash -c 'case x in\n  y) true ;;&\n  x) sh ;;\nesac'", _HARDLINE),
+    ("echo reboot | case x in\n  x) sh x.sh ;;\nesac", _ALLOW),
+    ("echo reboot | case x in\n  *) cat ;;\nesac", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _CASE_ARMS)
+def test_a_case_arm_opens_after_in_or_a_terminator(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

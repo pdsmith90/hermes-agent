@@ -124,7 +124,7 @@ def _payload_reads_stdin(payload: str, depth: int) -> bool:
 def _head_reads_stdin(text: str, span: tuple[int, int], depth: int) -> bool:
     """Whether the pipeline head at *span* of *text* runs its stdin (:func:`_payload_reads_stdin`)."""
     stage = text[span[0]:span[1]]
-    body, tokens = _payload_head(stage, arm=text.startswith((";;", ";&"), max(span[0] - 2, 0)))
+    body, tokens = _payload_head(stage, arm=bool(_ARM_OPENER_RE.match(stage)) and _opens_arm(text, span[0]))
     if tokens is None:
         return bool(_MAY_FEED_SHELL_RE.search(stage))
     return _reads_stdin_program(tokens, True, depth) or _env_reads_stdin(body)
@@ -135,6 +135,17 @@ def _head_reads_stdin(text: str, span: tuple[int, int], depth: int) -> bool:
 _HEAD_OPENER_RE = re.compile(
     r"\s*+(?:\(|\{(?=\s)|(?:if|then|else|elif|do|while|until|!)(?=\s)|case\s++\S++\s++in\s++\(?[^\s()]++\))")
 _ARM_OPENER_RE = re.compile(r"\s*+\(?[^\s()]++\)")
+
+
+def _opens_arm(text: str, start: int) -> bool:
+    """Whether a case pattern may open the stage at *start* of *text*: it follows a case's ``in`` or ``;;`` /
+    ``;&`` / ``;;&``, with blanks and newlines between (``case x in⏎  x) sh ;;⏎esac``; fix-2 review F2SF4). Only
+    a stage that starts with a pattern looks back, over the blank run before it, so the cost stays linear."""
+    while start and text[start - 1] in " \t\n":
+        start -= 1
+    if start >= 2 and text.startswith((";;", ";&"), start - 2):
+        return True
+    return start >= 2 and text.startswith("in", start - 2) and (start == 2 or text[start - 3] in " \t\n")
 _OUTPUT_REDIRECT_RE = re.compile(r">[>|]?")
 # An explicit fd 0 for stdin: `sh 0</dev/stdin` is `sh < /dev/stdin` (fix review FSF4).
 _FD0_INPUT_RE = re.compile(r"(?<![^\s;&|(])0<(?![<&(])")
