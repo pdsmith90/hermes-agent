@@ -77,10 +77,11 @@ def _printed(argv: list[str]) -> str | None:
     return "".join(out)
 
 
-def _reads_stdin_program(argv: list[str], rcfile: bool = True) -> bool:
+def _reads_stdin_program(argv: list[str], rcfile: bool = True, depth: int = 0) -> bool:
     """Whether *argv* is a shell (or at / batch, or ``source /dev/stdin``) that runs its stdin. With *rcfile*
     False, a stdin ``--rcfile`` / ``--init-file`` does not count: the question is then whether a ``<(…)``
-    word after *argv* is the script, and the rcfile reads stdin, not that word."""
+    word after *argv* is the script, and the rcfile reads stdin, not that word. A ``-c`` string whose command
+    is itself such a program (``fish -c bash``, ``bash -c 'cd /; sh'``) hands it the same stdin (2026-12-22)."""
     from approval.detection.patterns import _SHELL_NAMES, _bash_exec_payload, _deobfuscate_shell_word_for_detection
     from approval.detection.stdin_programs import is_stdin_path
 
@@ -93,11 +94,29 @@ def _reads_stdin_program(argv: list[str], rcfile: bool = True) -> bool:
         return len(argv) > 1 and is_stdin_path(argv[1])
     if name not in _SHELL_NAMES:
         return False
+    # bash's walk decides whether a -c string stands (a fish `--command` with no value is no command: fish refuses
+    # it and the stdin reading stays); the shell's own grammar adds the commands it runs (`fish -c ls -c bash`).
     found, _ = _bash_exec_payload(argv[1:])
+    payload = _bash_exec_payload(argv[1:], name)[1] if found else None
+    if payload and depth < _MAX_PAYLOAD_DEPTH and _payload_reads_stdin(payload, depth + 1):
+        return True
     word = _script_word(argv, rcfile)
     if found and word is not None and argv[word - 1] in _RCFILE_OPTIONS and is_stdin_path(argv[word]):
         return _interactive(argv)  # `bash --rcfile /dev/stdin -i -c CMD`: -i runs the rcfile before CMD
     return not found and (word is None or is_stdin_path(argv[word]))
+
+
+_MAX_PAYLOAD_DEPTH = 3
+
+
+def _payload_reads_stdin(payload: str, depth: int) -> bool:
+    """Whether a command of *payload* that heads its pipeline (the shell's own stdin reaches it) runs stdin."""
+    from approval.detection.patterns import _shell_segment_tokens
+
+    stages = _pipeline_stages(payload)
+    return any(stage is not None and (index == 0 or stages[index - 1] is None)
+               and _reads_stdin_program(_shell_segment_tokens(stage, 0) or [], True, depth)
+               for index, stage in enumerate(stages))
 
 
 def _interactive(argv: list[str]) -> bool:
