@@ -36,7 +36,8 @@ from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
-from approval.detection.interpreter_grammar import GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES
+from approval.detection.interpreter_grammar import (
+    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command)
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
@@ -1468,6 +1469,8 @@ def _execution_flag_findings(command: str):
                     found, payload = _bash_exec_payload(args, executable_name)
                     if found:
                         yield ("shell command via -c/-lc flag", payload)
+                if executable_name in AWK_NAMES and awk_runs_command(args):  # fork (2026-12-22)
+                    yield (AWK_SYSTEM_DESCRIPTION, None)
                 if executable_name in _READ_TOOL_EXEC_FLAGS:
                     finding = _read_tool_exec_flag(executable_name, args)
                     if finding:

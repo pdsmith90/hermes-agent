@@ -374,3 +374,53 @@ GRAMMAR_MATCHERS = {
     GRAMMAR_CODE_VALUE_RULE: lambda: GrammarCommandMatcher(procsub=False),
     FETCH_SUBST_COMMAND_RULE: FetchSubstitutionCommandMatcher,
 }
+
+
+# awk(1p) and gawk(1): the program is the first operand unless -f / --file (or gawk's -E / --exec) names a
+# program file; gawk's -e / --source adds program text. -F, -v and gawk's -i / -l / -W take a value too. A
+# program that calls system() runs a shell command, as `python3 -c 'os.system(…)'` does (item 4, 2026-12-22).
+AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk", "original-awk"})
+AWK_SYSTEM_DESCRIPTION = "awk program runs a shell command via system()"
+_AWK_VALUED = frozenset("FvfEeilW")
+_AWK_LONG_VALUED = ("field-separator", "assign", "file", "exec", "source", "include", "load")
+_AWK_SYSTEM_RE = re.compile(r"(?<![\w$])system\s*\(")
+# String literals, and regex literals where an operand starts (after `(`, `,`, `~`, `!`, `{`, `;`, `&`, `|` or
+# the program's start): `print "system(x)"` and `sub(/system\(/, "")` call nothing.
+_AWK_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*+"|(?:(?<=[(,~!{;&|])|^)\s*+/(?:\\.|[^/\\\n])*+/')
+
+
+def awk_programs(args: list[str]) -> list[str]:
+    """The program texts an awk argv runs."""
+    programs, from_file, index = [], False, 0
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            index += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            option = next((long for long in _AWK_LONG_VALUED if name and long.startswith(name)), None)
+            if option is not None and not equals:
+                value, index = (args[index + 1] if index + 1 < len(args) else ""), index + 1
+            from_file = from_file or option in ("file", "exec")
+            programs += [value] if option == "source" else []
+            index += 1
+            continue
+        letter = next((letter for letter in word[1:] if letter in _AWK_VALUED), None)
+        if letter is not None:
+            value = word[word.index(letter, 1) + 1:]
+            if not value:
+                value, index = (args[index + 1] if index + 1 < len(args) else ""), index + 1
+            from_file = from_file or letter in "fE"
+            programs += [value] if letter == "e" else []
+        index += 1
+    if not from_file and not programs and index < len(args):
+        programs.append(args[index])
+    return programs
+
+
+def awk_runs_command(args: list[str]) -> bool:
+    """Whether an awk argv's program calls system()."""
+    return any(_AWK_SYSTEM_RE.search(_AWK_LITERAL_RE.sub(" ", program)) for program in awk_programs(args))
