@@ -216,3 +216,24 @@ _CARRIER_REPARSE = [
 @pytest.mark.parametrize(("command", "expected"), _CARRIER_REPARSE)
 def test_a_carrier_reparses_its_list(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# FN4: an indexed array's subscript in a compound assignment, and every element of an integer array, is
+# arithmetic: an `a[$(cmd)]` in the fetched text runs. An associative array's key is a string.
+_ARITHMETIC_ELEMENTS = [
+    (f"arr=( [$({_FETCH})]=1 )", _REMOTE),
+    (f"declare -a arr=( [$({_FETCH})]=1 )", _REMOTE),
+    (f"arr=( [1]=a [$({_FETCH})]=b )", _REMOTE),
+    (f"declare -i arr=( [0]=$({_FETCH}) )", _REMOTE),
+    (f"declare -A m=( [$({_FETCH})]=1 )", _ALLOW),
+    (f"typeset -A m=( [k]=$({_FETCH}) )", _ALLOW),
+    (f"arr=( [0]=$({_FETCH}) )", _ALLOW),
+    (f"declare -A m; m=( [$({_FETCH})]=1 )", _ALLOW),
+    (f"declare -A m; arr=( [$({_FETCH})]=1 )", _REMOTE),
+    (f'eval "arr=( [$({_FETCH})]=1 )"', _REMOTE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _ARITHMETIC_ELEMENTS)
+def test_an_indexed_subscript_is_arithmetic(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

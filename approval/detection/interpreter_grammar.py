@@ -392,7 +392,14 @@ class FetchSubstitutionCommandMatcher:
                 lists = _ListScan(text) if lists is None else lists
                 if not _in_array_list(lists.regions, start):
                     return _SpanMatch(start, end)
-        return _reparsed_list_fetch(text) if "=(" in text else None
+        if "=(" not in text:
+            return None
+        lists = _ListScan(text) if lists is None else lists
+        # An indexed array's subscript, and an integer array's element, is arithmetic: `a[$(cmd)]` in it runs (FN4).
+        for fetch in lists.fetches:
+            if _in_spans(lists.spans, fetch):
+                return _SpanMatch(fetch, fetch + 1)
+        return _reparsed_list_fetch(text)
 
 
 def _reparsed_list_fetch(text: str):
@@ -412,7 +419,8 @@ def _reparsed_list_fetch(text: str):
         words = _carrier_words(text, end, command_end)
         for first, last, cut in _reparsed_words(name, [value for _, _, value in words]):
             view, marks = _expanded_view(text, words[first:last], cut)
-            if marks and any(_in_array_list(_ListScan(view).regions, mark) for mark in marks):
+            lists = _ListScan(view) if marks else None
+            if lists and any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks):
                 return _SpanMatch(start, command_end)
     return None
 
@@ -539,6 +547,8 @@ class _ListScan:
         self.regions: list[tuple[int, int, bool]] = []
         self.spans: list[tuple[int, int]] = []
         self.integer = False  # an integer declaration was seen: a later list may be its array (`declare -i a; a=(…)`)
+        self.assoc_names: set[str] = set()  # names declared associative (`declare -A m; m=(…)`): string keys
+        self.fetches: list[int] = []  # where each substitution that holds a fetch starts
         self._scan(0, None, False)
 
     def _scan(self, start: int, end: int | None, arithmetic: bool) -> None:
@@ -547,6 +557,8 @@ class _ListScan:
         frames = [_Frame("arith" if arithmetic else "list", start, "(")]
         for kind, i, j, quote in _scan_shell(self.text, start, end, subst="uq", comments=True):
             if kind == "subst":  # `$(…)` or a backtick (no `${…}`: brace is off)
+                if _FETCH_WORD_RE.search(self.text, i, j):
+                    self.fetches.append(i)
                 self._body(i, j)
             char = self.text[i] if kind == "char" and quote is None else None
             if kind == "esc" and quote is None and self.text[i + 1] == "\n":
@@ -623,7 +635,8 @@ class _ListScan:
             frames.append(_Frame("arith", i, "(", "command"))
         elif word and frame.plain and frame.mode in ("start", "decl") and _LIST_OPEN_RE.fullmatch(word):
             integer = frame.integer or self.integer
-            frames.append(_Frame("integer" if integer else "array", i, assoc=frame.assoc))
+            assoc = frame.assoc or word.rstrip("+=") in self.assoc_names
+            frames.append(_Frame("integer" if integer else "array", i, assoc=assoc))
         else:
             frames.append(_Frame("list", i))
         frame.word = None
@@ -643,6 +656,8 @@ class _ListScan:
             frame.integer = frame.integer or "i" in word
             frame.assoc = frame.assoc or "A" in word
             self.integer = self.integer or frame.integer
+        elif frame.mode == "decl" and frame.assoc:
+            self.assoc_names.add(word.split("=", 1)[0])
 
     def _data(self, frames: list, frame: _Frame, char: str | None, i: int) -> None:
         if char is None or char not in " \t\n()[":
@@ -662,6 +677,10 @@ class _ListScan:
             frame.word = i if frame.word is None else frame.word
         else:
             frame.word = None
+
+
+def _in_spans(spans: list, position: int) -> bool:
+    return any(opened <= position < closed for opened, closed in spans)
 
 
 def _in_array_list(regions: list, position: int) -> bool:
