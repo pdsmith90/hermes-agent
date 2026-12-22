@@ -312,6 +312,15 @@ def _env_split_splice(text: str, start: int, words):
     return (start, words[-1][1], " \n" + payload, None) if payload else None
 
 
+def _eval_payload(args: list[str]) -> str | None:
+    """Return the shell code eval would run: its arguments joined by spaces."""
+    # eval takes no options: only an explicit ``--`` is consumed. A first word such
+    # as ``-x`` is code (zsh reports it missing and runs the rest of the list).
+    if args and args[0] == "--":
+        args = args[1:]
+    return " ".join(args) or None
+
+
 def _command_with_procsubs(text: str, start: int) -> tuple[int, list[tuple[int, int]]]:
     """``(end, spans)``: where the command at *start* ends, and the ``(open, close)`` span of each top-level
     ``<(…)`` / ``>(…)`` in it. Unlike ``patterns._shell_command_segment``, the parentheses of a process
