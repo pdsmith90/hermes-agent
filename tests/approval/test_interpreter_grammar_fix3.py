@@ -5,6 +5,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection import interpreter_grammar
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
 _CRON = {"HERMES_CRON_SESSION": "1"}
@@ -107,3 +108,34 @@ _PREFIXED_POSITIONS = [
 @pytest.mark.parametrize(("command", "expected"), _PREFIXED_POSITIONS)
 def test_a_list_after_time_or_function_is_at_an_assignment_position(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2SF1: an awk regex its line ends inside is a syntax error, so the first such slash of a line divides. The
+# variant that drops the backslashes of `/^\/dev\//` leaves one; read as written, the `|` in an output string
+# made those report programs ask. A second unclosed regex on the line still keeps the rest of it.
+_AWK_UNCLOSED = [
+    ("df -h | awk '$6 ~ /^\\/mnt\\// { print $6 \" | \" $5 }'", _ALLOW),
+    ("awk '$3 ~ /^\\/dev\\// { print $1 \" | \" $3 }' f.txt", _ALLOW),
+    ("awk '/\\/tmp\\// { n++ } END { print n \" | tmp\" }' f.txt", _ALLOW),
+    ("mount | awk '$3 ~ /^\\/home\\// { printf \"| %s | %s |\\n\", $1, $3 }'", _ALLOW),
+    ("awk '$1 ~ /^\\/usr\\/lib\\// { print \"lib | \" $1 }' f.txt", _ALLOW),
+    ("awk '$1 ~ /^\\/var\\/log\\// { print $1 \" | \" $2 }' f.txt", _ALLOW),
+    ("awk '{ if (x) /\"/; n = (a) / 2; system(\"reboot\"); m = 4 / 2 }' f.txt", _ASK),
+    ("awk '{ if (x) /\"/; i++ / 2; system(\"reboot\"); m = 4 / 2 }' f.txt", _ASK),
+    ("awk '{ if (x) /\"/; print (a) / 2; print | \"sh\"; m = 4 / 2 }' f.txt", _ASK),
+    ("awk 'BEGIN { x = a \\\n/ 2; system(\"reboot\"); y = 4 / 2 }'", _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _AWK_UNCLOSED)
+def test_awk_first_unclosed_regex_of_a_line_divides(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("program", "code"), [
+    ('$3 ~ /^/dev// { print $1 " | " $3 }', "$3 ~ 0dev// { print $1 0 $3 }"),
+    ('a = 1; /[x; print "a|b"', "a = 1; /[x; print 0"),
+    ('a = 1; /[x; b = 2; /[y; print | "sh"', 'a = 1; /[x; b = 2; /[y; print | "sh"'),
+])
+def test_awk_unclosed_regex_reading(program, code):
+    assert interpreter_grammar._awk_code(program) == code

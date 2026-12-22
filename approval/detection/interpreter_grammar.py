@@ -765,10 +765,12 @@ def awk_runs_command(args: list[str]) -> bool:
 def _awk_code(program: str) -> str:
     """*program* with each string and regex literal replaced by ``0`` and each ``#`` comment dropped. Where
     :func:`_awk_slash_opens` cannot place a ``/`` (after an unbalanced ``)``, or an unknown character), or the
-    regex it opens is not closed on its line, the rest of that line, continuation lines included, is kept as
-    written, and is lexed once: a literal never spans a line end, so that
-    exposes every call the line may hold in either reading, and no other line (fail closed, per slash)."""
+    regex it opens is not closed on its line a second time, the rest of that line, continuation lines included,
+    is kept as written, and is lexed once: a literal never spans a line end, so that exposes every call the line
+    may hold in either reading, and no other line (fail closed, per slash). The first unclosed regex of a line
+    divides instead."""
     out: list[str] = []
+    divided_line_end = -1  # the end of the line whose first unclosed regex was read as a division
     parens: list[bool] = []  # for each open `(`: whether it opens an if / while / for header
     closed_header: bool | None = None  # what the last `)` closed: a header, another `(`, or nothing (None)
     index, size = 0, len(program)
@@ -787,9 +789,15 @@ def _awk_code(program: str) -> str:
             continue
         if char == "/":
             opens = _awk_slash_opens(out, closed_header)
-            # A regex that the line ends inside is a syntax error; its line is kept too, so a later slash on it
-            # does not scan to the line end again (fix review FSF2: that made the lexer quadratic per line).
-            if opens is None or (opens and (end := _awk_regex_end(program, index)) is None):
+            unclosed = opens and (end := _awk_regex_end(program, index)) is None
+            # A regex that the line ends inside is a syntax error, so where awk would run the line the slash
+            # divides: the first such slash on a line is read as a division (fix-2 review F2SF1: a variant that
+            # drops the backslashes of `/^\/dev\//` leaves one). A second keeps the rest of the line, so a later
+            # slash does not scan to the line end again (fix review FSF2: that made the lexer quadratic per line).
+            if unclosed and index >= divided_line_end:
+                divided_line_end = _awk_line_end(program, index)
+                opens = False
+            elif opens is None or unclosed:
                 end = _awk_line_end(program, index)
                 out.extend(program[index:end])
                 parens, closed_header, index = [], None, end  # the line's own parens are not tracked
