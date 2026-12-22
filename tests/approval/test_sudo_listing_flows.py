@@ -494,3 +494,71 @@ def test_the_gate_refuses_without_asking(monkeypatch, platform_env, command):
     monkeypatch.setattr(gate, "_human_decision", no_prompt)
     result = gate.check_all_command_guards(command, "local")
     assert result["approved"] is False, command
+
+
+def _deny_prompt(*_a, **_k):
+    return {"approved": False, "status": "ASK"}
+
+
+def _guard_verdict(monkeypatch, platform_env, command):
+    for var in ("HERMES_YOLO_MODE", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION", "HERMES_INTERACTIVE",
+                "HERMES_EXEC_ASK", "HERMES_SESSION_PLATFORM"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in platform_env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(gate, "_human_decision", _deny_prompt)
+    return gate.check_all_command_guards(command, "local")
+
+
+_PLATFORMS = pytest.mark.parametrize("platform_env", [
+    {"HERMES_CRON_SESSION": "1"},
+    {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"},
+], ids=["cron", "gateway"])
+
+
+@_PLATFORMS
+def test_extra_readings_that_run_out_of_their_allowance_leave_the_scan_incomplete(monkeypatch, platform_env):
+    # Fix review SF5: the second pass gets a small allowance of its own, so it stops before it reaches the
+    # pass-2-only flow at the end; the main budget is untouched. A clean verdict must then count as incomplete.
+    from approval.detection import parser_budget
+
+    init = parser_budget._Budget.__init__
+
+    def small_side(self, limit):
+        init(self, limit)
+        self.side = 20_000
+
+    monkeypatch.setattr(parser_budget._Budget, "__init__", small_side)
+    command = "".join(f"x{i}=$(sudo -l a); echo $x{i}; " for i in range(40)) + "y=$(sudo -l reboot); $y"
+    assert detect_hardline_command(command) == (False, None)
+    assert hardline_scan_incomplete(command)
+    assert _guard_verdict(monkeypatch, platform_env, command)["approved"] is False
+
+
+_SPELLINGS = ["\\sudo -l reboot", "command sudo -l reboot", "env sudo -l reboot", "sudo --list reboot",
+              "sudo -nl reboot", "sudo --non-interactive --list reboot", "${S:-sudo} -l reboot", "sudo -l\treboot",
+              "sudo -l -- reboot"]
+
+
+@pytest.mark.parametrize("form", ["x=$({}); $x", "{} | sudo su", "{} > f; sh f"], ids=["variable", "sudo-su", "file"])
+@pytest.mark.parametrize("listing", _SPELLINGS)
+def test_the_prefilter_lets_the_second_pass_read_every_listing_spelling(form, listing):
+    # Fix review SF5: each form is found only by the second pass, so it is found only if _may_hold lets it run.
+    from approval.detection.sudo_listing import _may_hold
+
+    command = form.format(listing)
+    assert _may_hold(command), command
+    assert detect_hardline_command(command) == _REBOOT, command
+
+
+@_PLATFORMS
+def test_an_overrun_in_another_lanes_second_pass_is_covered_by_the_hardline_lane(monkeypatch, platform_env):
+    # Fix review SF2: on this reproducer the sudo-stdin and remote_vcs lanes run out of their own second-pass
+    # allowance and read the command as complete; the hardline lane runs the same pass on the same command, so
+    # its scan is incomplete too and the gate cannot allow it. (The dangerous lane's sudo-flag rule also asks
+    # here, as on live.) The other lanes are left as they are until group (e), which may make this scan complete.
+    burner = "{ " * 7 + 'echo "\\$HOME"; x=$(sudo -l a); echo $x; sudo -l \\\na | cat; ' \
+        + "sudo -l a | cat; " * 800 + "} " * 7 + "| cat"
+    command = burner + "; y=$(sudo -l sudo -S true); $y"
+    assert hardline_scan_incomplete(command)
+    assert _guard_verdict(monkeypatch, platform_env, command)["approved"] is False
