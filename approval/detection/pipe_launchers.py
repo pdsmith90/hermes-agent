@@ -51,9 +51,11 @@ def _r_cmd_launcher_re() -> str:
     the file after it (fork, 2026-12-22, review SF4). Before CMD only R's own option shapes count: an option word,
     or -g / -d / -f / -e (--gui, --debugger) with its value. A newline ends the command (a backslash-newline
     continues it), and the collapsed-whitespace detection variant turns it into a space, so taking any word let a
-    later line's CMD make R a launcher (fix review FSF3)."""
+    later line's CMD make R a launcher (fix review FSF3). R.sh.in consumes the value of -g and -d only: after -f
+    or -e a CMD is still CMD."""
     ws = r"(?:[^\S\n]|\\\n)++"
-    valued = rf"(?-i:-[gdfe]|--gui|--debugger){ws}{_PIPE_WORD_RE}"
+    valued = (rf"(?:(?-i:-[gd])|--gui|--debugger){ws}{_PIPE_WORD_RE}"
+              rf"|(?-i:-[fe]){ws}(?!['\"]?CMD(?![^\s|;&<>])){_PIPE_WORD_RE}")
     option = rf"(?!['\"]?--args(?![^\s|;&<>]))(?=['\"]?-){_PIPE_WORD_RE}"
     return rf"R(?:{ws}(?>{valued}|{option}|{_PIPE_BLANK_WORD_RE}))*+{ws}CMD(?:{ws}BATCH(?:{ws}-{_PIPE_WORD_RE})*+)?"
 

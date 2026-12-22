@@ -44,6 +44,11 @@ _R_CMD_LINE = [
     (f"{_FETCH} | R --vanilla CMD sh", _REMOTE),
     (f"{_FETCH} | sudo R CMD sh", _REMOTE),
     (f"{_FETCH} | R --vanilla \\\nCMD sh", _REMOTE),
+    (f"{_FETCH} | R -f a.R CMD sh", _REMOTE),
+    (f"{_FETCH} | R -f CMD sh", _REMOTE),
+    (f"{_FETCH} | R -e CMD sh", _REMOTE),
+    (f"{_FETCH} | R -g CMD sh", _REMOTE),
+    (f"{_FETCH} | R -d gdb CMD sh", _REMOTE),
 ]
 
 
