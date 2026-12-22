@@ -421,16 +421,21 @@ GRAMMAR_MATCHERS = {
 
 
 # awk(1p) and gawk(1): the program is the first operand unless -f / --file (or gawk's -E / --exec) names a
-# program file; gawk's -e / --source adds program text. -F, -v and gawk's -i / -l / -W take a value too. A
-# program that calls system() runs a shell command, as `python3 -c 'os.system(…)'` does (item 4, 2026-12-22).
+# program file; gawk's -e / --source adds program text. -F, -v and gawk's -i / -l / -W take a value too; gawk's
+# -d -D -L -o -p take an optional value, attached only, so a bundle ends at them (`-Lfatal`). A program that
+# calls system() runs a shell command, as `python3 -c 'os.system(…)'` does (item 4, 2026-12-22), and so does a
+# command pipe: `print | "cmd"`, `"cmd" | getline`, gawk's `|&` (review SF2). Outside string and regex literals
+# awk has no other single `|`.
 AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk", "original-awk"})
-AWK_SYSTEM_DESCRIPTION = "awk program runs a shell command via system()"
+AWK_SYSTEM_DESCRIPTION = "awk program runs a shell command (system() or a command pipe)"
 _AWK_VALUED = frozenset("FvfEeilW")
+_AWK_OPTIONAL_VALUE = frozenset("dDLop")
 _AWK_LONG_VALUED = ("field-separator", "assign", "file", "exec", "source", "include", "load")
-_AWK_SYSTEM_RE = re.compile(r"(?<![\w$])system\s*\(")
-# String literals, and regex literals where an operand starts (after `(`, `,`, `~`, `!`, `{`, `;`, `&`, `|` or
-# the program's start): `print "system(x)"` and `sub(/system\(/, "")` call nothing.
-_AWK_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*+"|(?:(?<=[(,~!{;&|])|^)\s*+/(?:\\.|[^/\\\n])*+/')
+_AWK_COMMAND_RE = re.compile(r"(?<![\w$])system\s*\(|(?<!\|)\|(?!\|)")
+# Where a `/` opens a regex literal: an operand starts after these, and after a newline or the start.
+_AWK_OPERAND_START = frozenset("(,~!{};&|=?:<>*%^[\n")
+# After these a `/` may be either (`(n) / 2` or `if (x) /re/`, `i++ / 2`, `print /re/`).
+_AWK_KEYWORDS = frozenset({"print", "printf", "return", "in", "do", "else", "getline", "case"})
 
 
 def awk_programs(args: list[str]) -> list[str]:
@@ -452,8 +457,8 @@ def awk_programs(args: list[str]) -> list[str]:
             programs += [value] if option == "source" else []
             index += 1
             continue
-        letter = next((letter for letter in word[1:] if letter in _AWK_VALUED), None)
-        if letter is not None:
+        letter = next((letter for letter in word[1:] if letter in _AWK_VALUED | _AWK_OPTIONAL_VALUE), None)
+        if letter is not None and letter in _AWK_VALUED:
             value = word[word.index(letter, 1) + 1:]
             if not value:
                 value, index = (args[index + 1] if index + 1 < len(args) else ""), index + 1
@@ -466,5 +471,71 @@ def awk_programs(args: list[str]) -> list[str]:
 
 
 def awk_runs_command(args: list[str]) -> bool:
-    """Whether an awk argv's program calls system()."""
-    return any(_AWK_SYSTEM_RE.search(_AWK_LITERAL_RE.sub(" ", program)) for program in awk_programs(args))
+    """Whether an awk argv's program calls system() or pipes to or from a command. Where the lexer cannot tell a
+    regex literal from a division, the program is read both ways and either finding counts (fail closed)."""
+    return any(_AWK_COMMAND_RE.search(_awk_code(program, regex)) for program in awk_programs(args)
+               for regex in (False, True))
+
+
+def _awk_code(program: str, ambiguous_regex: bool) -> str:
+    """*program* with each string and regex literal replaced by ``0`` and each ``#`` comment dropped. A ``/``
+    that :func:`_awk_slash_opens` cannot place opens a regex literal when *ambiguous_regex*."""
+    out: list[str] = []
+    index, size = 0, len(program)
+    while index < size:
+        char = program[index]
+        if char == '"':
+            end = index + 1
+            while end < size and program[end] not in '"\n':
+                end += 2 if program[end] == "\\" else 1
+            out.append("0")
+            index = end + 1 if end < size and program[end] == '"' else end
+            continue
+        if char == "#":
+            end = program.find("\n", index)
+            index = size if end < 0 else end
+            continue
+        if char == "/" and _awk_slash_opens(out, ambiguous_regex) and (end := _awk_regex_end(program, index)):
+            out.append("0")
+            index = end
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _awk_slash_opens(out: list[str], ambiguous_regex: bool) -> bool:
+    """Whether a ``/`` after the code *out* opens a regex literal rather than dividing."""
+    last = len(out) - 1
+    while last >= 0 and out[last] in " \t\r":
+        last -= 1
+    if last < 0 or out[last] in _AWK_OPERAND_START:
+        return True
+    previous = out[last]
+    if previous in "+-":
+        return ambiguous_regex if last and out[last - 1] == previous else True
+    if previous.isalnum() or previous in "_$":
+        first = last
+        while first and (out[first - 1].isalnum() or out[first - 1] == "_"):
+            first -= 1
+        return ambiguous_regex if "".join(out[first:last + 1]) in _AWK_KEYWORDS else False
+    return False if previous in "]." else ambiguous_regex  # `a[i] / 2`, `1. / 2`; `)` and the rest: either
+
+
+def _awk_regex_end(program: str, start: int) -> int | None:
+    """Where the regex literal opened by the ``/`` at *start* ends (after its closing ``/``), or None when the
+    line ends first. A ``/`` inside a bracket expression does not close it."""
+    index, members = start + 1, None  # where the open bracket expression's members start
+    while index < len(program) and program[index] != "\n":
+        char = program[index]
+        if char == "\\":
+            index += 2
+            continue
+        if members is not None:
+            members = None if char == "]" and index > members else members  # `[]…]`: a first `]` is a member
+        elif char == "[":
+            members = index + 1 + program.startswith("^", index + 1)
+        elif char == "/":
+            return index + 1
+        index += 1
+    return None

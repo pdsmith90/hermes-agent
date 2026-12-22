@@ -5,6 +5,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection.interpreter_grammar import awk_programs, awk_runs_command
 from approval.detection.literal_stdin import _MAX_PAYLOAD_DEPTH
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
@@ -144,3 +145,50 @@ _PAYLOAD_HEADS = [
 @pytest.mark.parametrize(("command", "expected"), _PAYLOAD_HEADS)
 def test_a_payload_pipeline_head_is_read_like_a_command(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# SF2: awk's comments and regex literals after `}` or a newline hide no call, gawk's optional-value letters end a
+# bundle, and an awk pipe to or from a command (`print | "sh"`, `"cmd" | getline`, `|&`) runs it like system().
+_AWK = [
+    ("awk 'NR==1 { print } /\"/ { q++ } { system(\"reboot\") }'", _ASK),
+    ("awk '# say \"hi\n{ system(\"reboot\") }'", _ASK),
+    ("awk 'BEGIN { n = 0 }\n/\"/ { n++ }\nEND { system(\"reboot\") }'", _ASK),
+    ("gawk -Lfatal 'BEGIN{system(\"reboot\")}'", _ASK),
+    ("gawk -pprof.out 'BEGIN{system(\"reboot\")}'", _ASK),
+    ("gawk -opretty.awk 'BEGIN{system(\"reboot\")}'", _ASK),
+    (f"{_FETCH} | awk '{{print | \"sh\"}}'", _ASK),
+    ("awk '{print | \"sh\"}' cmds.txt", _ASK),
+    ("awk 'BEGIN { printf \"reboot\\n\" | \"sh\" }'", _ASK),
+    ("awk 'BEGIN { \"date\" | getline d; print d }'", _ASK),
+    ("gawk 'BEGIN { print \"x\" |& \"sh\" }'", _ASK),
+    ("awk '{ cmd = \"sh\"; print | cmd }'", _ASK),
+    ("awk '{print $1}'", _ALLOW),
+    ("awk -F, '{print > \"out.csv\"}'", _ALLOW),
+    ("awk '$3 > 5'", _ALLOW),
+    ("awk '{ print \"a | b\" }'", _ALLOW),
+    ("awk '/\"|x/ { print }'", _ALLOW),
+    ("awk '$1 ~ /a|b/ { n++ } END { print n }'", _ALLOW),
+    ("awk '$1 == \"x\" || $2 == \"y\"'", _ALLOW),
+    ("awk '{ a = $1 / 2; b = $2 / 3; print a, b }'", _ALLOW),
+    ("awk '{ x = 1 } # a | b \"q\n{ print x }'", _ALLOW),
+    ("awk 'BEGIN { getline line < \"f\"; print line }'", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _AWK)
+def test_awk_runs_a_command(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("args", "programs", "runs"), [
+    (["-Lfatal", "BEGIN{system(\"x\")}"], ["BEGIN{system(\"x\")}"], True),
+    (["-dvars.txt", "{print}"], ["{print}"], False),
+    (["-D", "{print}"], ["{print}"], False),
+    (["-pf", "{print}"], ["{print}"], False),
+    (["-vx=1", "-f", "p.awk"], [], False),
+    (["/a\\/b/ { print | \"sh\" }"], ["/a\\/b/ { print | \"sh\" }"], True),
+    (["{ print ($1) / 2, \"|\" }"], ["{ print ($1) / 2, \"|\" }"], False),
+    (["{ print (n) / 2 }\n{ system(\"x\") } # / \""], ["{ print (n) / 2 }\n{ system(\"x\") } # / \""], True),
+])
+def test_awk_option_walk_and_stripper(args, programs, runs):
+    assert (awk_programs(args), awk_runs_command(args)) == (programs, runs)
