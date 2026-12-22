@@ -117,11 +117,12 @@ def _payload_reads_stdin(payload: str, depth: int) -> bool:
     program that may (fail closed)."""
     from approval.detection.patterns import _shell_segment_tokens
 
-    stages = _pipeline_stages(payload)
-    for index, stage in enumerate(stages):
-        if stage is None or (index and stages[index - 1] is not None):
+    spans = _pipeline_spans(payload)
+    for index, span in enumerate(spans):
+        if span is None or (index and spans[index - 1] is not None):
             continue
-        body, tokens = _payload_head(stage)
+        stage = payload[span[0]:span[1]]
+        body, tokens = _payload_head(stage, arm=payload.startswith((";;", ";&"), max(span[0] - 2, 0)))
         if tokens is None:
             if _MAY_FEED_SHELL_RE.search(stage):
                 return True
@@ -130,26 +131,36 @@ def _payload_reads_stdin(payload: str, depth: int) -> bool:
     return False
 
 
-# What may open a payload's pipeline head before its program: a subshell or group, and the compound keywords.
-_HEAD_OPENER_RE = re.compile(r"\s*+(?:\(|\{(?=\s)|(?:if|then|else|elif|do|while|until|!)(?=\s))")
+# What may open a payload's pipeline head before its program: a subshell or group, the compound keywords, and a
+# case's first pattern (`case x in x) sh;; esac`). After `;;` (or `;&`) a pattern opens the next arm.
+_HEAD_OPENER_RE = re.compile(
+    r"\s*+(?:\(|\{(?=\s)|(?:if|then|else|elif|do|while|until|!)(?=\s)|case\s++\S++\s++in\s++\(?[^\s()]++\))")
+_ARM_OPENER_RE = re.compile(r"\s*+\(?[^\s()]++\)")
 _OUTPUT_REDIRECT_RE = re.compile(r">[>|]?")
+# An explicit fd 0 for stdin: `sh 0</dev/stdin` is `sh < /dev/stdin` (fix review FSF4).
+_FD0_INPUT_RE = re.compile(r"(?<![^\s;&|(])0<(?![<&(])")
+# Output redirections that may follow a subshell's `)`: `(sh) 2>&1`. The stage split ends a stage at each `&`, so
+# `2>&1` reaches it as `2>`: the file word may be missing.
+_REDIRECTS_ONLY_RE = re.compile(r"(?:\s*+\d*+(?:>[>|&]?|&>>?)\s*+[^\s()<>;&|]*+)*+\s*+")
 
 
-def _payload_head(stage: str) -> tuple[str, list[str] | None]:
+def _payload_head(stage: str, arm: bool = False) -> tuple[str, list[str] | None]:
     """``(body, argv)`` of a payload's pipeline head, read as the top level reads a stage (review SF1): past a
     subshell, group or compound opener (and the subshell's own ``)``), its wrappers, assignments and leading
     redirections peeled (``wrappers._wrapper_prefix_end``), and its output redirections dropped
     (``sh 2>/dev/null``). An input redirection stays: it replaces stdin, and its file reads as the script.
-    *argv* is None when shlex cannot split the head."""
+    A ``)`` with no ``(`` before it in the stage closes a subshell an earlier stage opened (``(cd /tmp && sh)``),
+    and *arm* (the stage follows ``;;``) lets a case pattern open it. *argv* is None when shlex cannot split the
+    head."""
     from approval.detection.patterns import _shell_segment_tokens
     from approval.detection.wrappers import _wrapper_prefix_end
 
     pos, subshells = 0, 0
+    if arm and (opener := _ARM_OPENER_RE.match(stage)):
+        pos = opener.end()
     while opener := _HEAD_OPENER_RE.match(stage, pos):
         subshells, pos = subshells + stage.endswith("(", 0, opener.end()), opener.end()
-    body = stage[pos:].strip()
-    while subshells and body.endswith(")"):
-        body, subshells = body[:-1].rstrip(), subshells - 1
+    body = _strip_closers(_FD0_INPUT_RE.sub("<", stage[pos:]).strip(), subshells)
     tokens = _shell_segment_tokens(body, _wrapper_prefix_end(body, 0))
     if tokens is None:
         return body, None
@@ -163,6 +174,20 @@ def _payload_head(stage: str) -> tuple[str, list[str] | None]:
         argv.append(tokens[index])
         index += 1
     return body, argv
+
+
+def _strip_closers(body: str, subshells: int) -> str:
+    """*body* without the ``)`` at its end (output redirections may follow it: ``sh) 2>&1``) of each subshell it
+    is in: one per opener of its own stage, and one per ``)`` with no ``(`` for it in *body*, whose ``(`` an
+    earlier stage holds."""
+    unmatched = body.count(")") - body.count("(")
+    while subshells > 0 or unmatched > 0:
+        close = body.rfind(")")
+        if close < 0 or body[close - 1:close] == "\\" or not _REDIRECTS_ONLY_RE.fullmatch(body, close + 1):
+            break
+        body = body[:close].rstrip() + body[close + 1:]
+        subshells, unmatched = subshells - 1, unmatched - 1
+    return body
 
 
 def _interactive(argv: list[str]) -> bool:
@@ -449,16 +474,21 @@ def _closing_parens(text: str) -> dict[int, int]:
 def _pipeline_stages(command: str) -> list[str | None]:
     """The top-level simple commands of *command* in order; None stands between two commands that a
     `|` does not join (so a pair of neighbours is a pipe only when neither side is None)."""
+    return [None if span is None else command[span[0]:span[1]] for span in _pipeline_spans(command)]
+
+
+def _pipeline_spans(command: str) -> list[tuple[int, int] | None]:
+    """:func:`_pipeline_stages` as ``(start, end)`` offsets into *command*."""
     from approval.detection.parser_budget import _scan_shell
 
-    stages: list[str | None] = []
+    spans: list[tuple[int, int] | None] = []
     start = 0
     for kind, i, j, quote in _scan_shell(command, comments=True):
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
-            stages.append(command[start:i])
+            spans.append((start, i))
             single_pipe = command[i] == "|" and command[i + 1:i + 2] != "|" and command[i - 1:i] != "|"
             if not single_pipe:
-                stages.append(None)
+                spans.append(None)
             start = j
-    stages.append(command[start:])
-    return stages
+    spans.append((start, len(command)))
+    return spans

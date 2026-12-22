@@ -237,3 +237,26 @@ _ARITHMETIC_ELEMENTS = [
 @pytest.mark.parametrize(("command", "expected"), _ARITHMETIC_ELEMENTS)
 def test_an_indexed_subscript_is_arithmetic(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# FSF4: a payload head behind a subshell split across stages, an explicit fd 0, or a case arm.
+_PAYLOAD_HEADS = [
+    ("echo reboot | bash -c '(cd /tmp && sh)'", _HARDLINE),
+    ("echo reboot | bash -c '(cd /tmp; sh)'", _HARDLINE),
+    ("echo reboot | bash -c 'sh 0</dev/stdin'", _HARDLINE),
+    ("echo reboot | bash -c 'case x in x) sh;; esac'", _HARDLINE),
+    ("echo reboot | bash -c 'case x in y) true;; x) sh;; esac'", _HARDLINE),
+    ("echo reboot | bash -c 'cd /tmp && (sh)'", _HARDLINE),
+    ("echo reboot | bash -c '(sh) 2>&1'", _HARDLINE),
+    ("echo reboot | bash -c '(cd /tmp && sh) >/dev/null'", _HARDLINE),
+    ("echo reboot | bash -c 'case x in y) true;& x) sh;; esac'", _HARDLINE),
+    ("echo reboot | bash -c 'sh 0<in.txt'", _ASK),
+    ("echo reboot | bash -c 'echo \")\"; sh x.sh'", _ASK),
+    ("echo reboot | bash -c '(cd /tmp && sh x.sh)'", _ASK),
+    ("echo reboot | bash -c 'case x in x) sh x.sh;; esac'", _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _PAYLOAD_HEADS)
+def test_more_payload_heads(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
