@@ -6,6 +6,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection.interpreter_grammar import awk_runs_command
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
 _CRON = {"HERMES_CRON_SESSION": "1"}
@@ -69,3 +70,52 @@ _R_BATCH = [
 @pytest.mark.parametrize(("command", "expected"), _R_BATCH)
 def test_r_cmd_batch_reads_a_stdin_word(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# FSF1: each awk `/` is placed as POSIX awk places it. After a `)` that closes an if/while/for header a statement
+# starts (regex); after any other `)`, and after a postfix ++/--, it divides. A keyword with no value before it
+# (print, return, exit, …) starts an operand; getline is one. A slash still unplaced exposes the rest of its line.
+_AWK_SLASHES = [
+    ("""awk '{ if (x) /"/; n = (a) / 2; system("reboot"); m = 4 / 2 }' f.txt""", _ASK),
+    ("""awk '{ if (x) /"/; i++ / 2; system("reboot"); m = 4 / 2 }' f.txt""", _ASK),
+    ("""awk '{ if (x) /"/; print (a) / 2; print | "sh"; m = 4 / 2 }' f.txt""", _ASK),
+    ("""awk '{ for (k in a) /"/; system("reboot") }' f.txt""", _ASK),
+    ("""awk '{ while (x) /"/; system("reboot") }' f.txt""", _ASK),
+    ("""awk '{ if (c) exit /"/; system("reboot") }' f.txt""", _ASK),
+    ("""awk '{ print /"/; system("reboot") }' f.txt""", _ASK),
+    ("""awk '{ x = 1) /"/; system("reboot") }' f.txt""", _ASK),
+    ("""awk '{ print ($3)/1024 " / " $1 " | " $2 }' f.txt""", _ALLOW),
+    ("""awk '{ print "| " $1 " | " ($2)/1000 " / " $3 " |" }' f.txt""", _ALLOW),
+    ("""awk '{ printf "%s\\n", ($2)/1024 "/" $1 "|" }' f.txt""", _ALLOW),
+    ("""awk '{ print (NR) / 2, "a/b", "c|d" }' f.txt""", _ALLOW),
+    ("""awk '{ t = (x) / 2; u = "/"; v = "|" }' f.txt""", _ALLOW),
+    ("""awk '{ n-- / 2; s = "a|b" }' f.txt""", _ALLOW),
+    ("""awk '{ print ($1+$2)/2 }' f.txt""", _ALLOW),
+    ("""awk '$1 ~ /a|b/ { print }' f.txt""", _ALLOW),
+    ("""awk '{ s = s "|" $1 } END { print s }' f.txt""", _ALLOW),
+    ("""awk 'BEGIN { FS = "|" } { print $1 }' f.txt""", _ALLOW),
+    ("""awk '/x/ || /y/' f.txt""", _ALLOW),
+    ("""awk '{ gsub(/\\|/, ",") } 1' f.txt""", _ALLOW),
+    ("""awk '/[|]/ { print }' f.txt""", _ALLOW),
+    ("""awk '{ print a[i] / 2 "|" }' f.txt""", _ALLOW),
+    ("""awk '{ x = y /2/ 3 }' f.txt""", _ALLOW),
+    ("""awk '{ print | "sort -u" }' f.txt""", _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _AWK_SLASHES)
+def test_awk_slashes_are_placed(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("program", "runs"), [
+    ('{ if (x) /"/; n = (a) / 2; system("reboot") }', True),
+    ('{ while ((n) / 2 > 1) /"/; system("x") }', True),
+    ('{ print ($3)/1024 " / " $1 " | " $2 }', False),
+    ('{ getline / 2; t = "/"; v = "|" }', False),
+    ('{ x = 1) /" ; s = "|" }\n{ print }', True),
+    ('{ x = 1) /" ; s = "|" }\n{ y = "|" }', True),
+    ('{ x = "a" }\n{ y = 1) / 2 }\n{ z = "|" }', False),
+])
+def test_awk_slash_placement(program, runs):
+    assert awk_runs_command([program]) is runs

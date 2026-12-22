@@ -452,10 +452,14 @@ _AWK_VALUED = frozenset("FvfEeilW")
 _AWK_OPTIONAL_VALUE = frozenset("dDLop")
 _AWK_LONG_VALUED = ("field-separator", "assign", "file", "exec", "source", "include", "load")
 _AWK_COMMAND_RE = re.compile(r"(?<![\w$])system\s*\(|(?<!\|)\|(?!\|)")
-# Where a `/` opens a regex literal: an operand starts after these, and after a newline or the start.
-_AWK_OPERAND_START = frozenset("(,~!{};&|=?:<>*%^[\n")
-# After these a `/` may be either (`(n) / 2` or `if (x) /re/`, `i++ / 2`, `print /re/`).
-_AWK_KEYWORDS = frozenset({"print", "printf", "return", "in", "do", "else", "getline", "case"})
+# Where a `/` opens a regex literal: an operand starts after these (a division `/` included), and after a newline
+# or the start. POSIX awk: "wherever the division operator could appear, a <slash> is assumed to be the division
+# operator", so a `/` divides after an operand and opens a regex where no left operand stands (fix review FSF1).
+_AWK_OPERAND_START = frozenset("(,~!{};&|=?:<>*%^[/\n")
+# Keywords after which an operand starts (no left operand: `print /re/`, `exit /re/`). getline is an operand.
+_AWK_REGEX_KEYWORDS = frozenset({"print", "printf", "return", "in", "do", "else", "case", "exit", "delete"})
+# The keywords whose `(…)` is a header: a statement starts after its `)` (`if (x) /re/`).
+_AWK_HEADER_KEYWORDS = frozenset({"if", "while", "for"})
 
 
 def awk_programs(args: list[str]) -> list[str]:
@@ -491,16 +495,18 @@ def awk_programs(args: list[str]) -> list[str]:
 
 
 def awk_runs_command(args: list[str]) -> bool:
-    """Whether an awk argv's program calls system() or pipes to or from a command. Where the lexer cannot tell a
-    regex literal from a division, the program is read both ways and either finding counts (fail closed)."""
-    return any(_AWK_COMMAND_RE.search(_awk_code(program, regex)) for program in awk_programs(args)
-               for regex in (False, True))
+    """Whether an awk argv's program calls system() or pipes to or from a command."""
+    return any(_AWK_COMMAND_RE.search(_awk_code(program)) for program in awk_programs(args))
 
 
-def _awk_code(program: str, ambiguous_regex: bool) -> str:
-    """*program* with each string and regex literal replaced by ``0`` and each ``#`` comment dropped. A ``/``
-    that :func:`_awk_slash_opens` cannot place opens a regex literal when *ambiguous_regex*."""
+def _awk_code(program: str) -> str:
+    """*program* with each string and regex literal replaced by ``0`` and each ``#`` comment dropped. Where
+    :func:`_awk_slash_opens` cannot place a ``/`` (after an unbalanced ``)``, or an unknown character), the rest
+    of its line, continuation lines included, is kept as written: a literal never spans a line end, so that
+    exposes every call the line may hold in either reading, and no other line (fail closed, per slash)."""
     out: list[str] = []
+    parens: list[bool] = []  # for each open `(`: whether it opens an if / while / for header
+    closed_header: bool | None = None  # what the last `)` closed: a header, another `(`, or nothing (None)
     index, size = 0, len(program)
     while index < size:
         char = program[index]
@@ -515,17 +521,29 @@ def _awk_code(program: str, ambiguous_regex: bool) -> str:
             end = program.find("\n", index)
             index = size if end < 0 else end
             continue
-        if char == "/" and _awk_slash_opens(out, ambiguous_regex) and (end := _awk_regex_end(program, index)):
-            out.append("0")
-            index = end
-            continue
+        if char == "/":
+            opens = _awk_slash_opens(out, closed_header)
+            if opens is None:
+                end = _awk_line_end(program, index)
+                out.extend(program[index:end])
+                parens, closed_header, index = [], None, end  # the line's own parens are not tracked
+                continue
+            if opens and (end := _awk_regex_end(program, index)):
+                out.append("0")
+                index = end
+                continue
+        elif char == "(":
+            parens.append(_awk_word_before(out, len(out) - 1) in _AWK_HEADER_KEYWORDS)
+        elif char == ")":
+            closed_header = parens.pop() if parens else None
         out.append(char)
         index += 1
     return "".join(out)
 
 
-def _awk_slash_opens(out: list[str], ambiguous_regex: bool) -> bool:
-    """Whether a ``/`` after the code *out* opens a regex literal rather than dividing."""
+def _awk_slash_opens(out: list[str], closed_header: bool | None) -> bool | None:
+    """Whether a ``/`` after the code *out* opens a regex literal (True) or divides (False); None when it cannot
+    be placed. *closed_header* is what the last ``)`` closed."""
     last = len(out) - 1
     while last >= 0 and out[last] in " \t\r":
         last -= 1
@@ -533,13 +551,30 @@ def _awk_slash_opens(out: list[str], ambiguous_regex: bool) -> bool:
         return True
     previous = out[last]
     if previous in "+-":
-        return ambiguous_regex if last and out[last - 1] == previous else True
+        return not (last and out[last - 1] == previous)  # `i++ / 2` divides; after a lone sign an operand starts
+    if previous == ")":
+        return closed_header  # `if (x) /re/` starts a statement; `(a) / 2` divides
     if previous.isalnum() or previous in "_$":
-        first = last
-        while first and (out[first - 1].isalnum() or out[first - 1] == "_"):
-            first -= 1
-        return ambiguous_regex if "".join(out[first:last + 1]) in _AWK_KEYWORDS else False
-    return False if previous in "]." else ambiguous_regex  # `a[i] / 2`, `1. / 2`; `)` and the rest: either
+        return _awk_word_before(out, last) in _AWK_REGEX_KEYWORDS  # `print /re/`; `n / 2`, `getline / 2`
+    return False if previous in "]." else None  # `a[i] / 2`, `1. / 2`
+
+
+def _awk_word_before(out: list[str], last: int) -> str:
+    """The identifier that ends at ``out[last]`` (blanks before it skipped), or ``""``."""
+    while last >= 0 and out[last] in " \t\r":
+        last -= 1
+    first = last + 1
+    while first and (out[first - 1].isalnum() or out[first - 1] == "_"):
+        first -= 1
+    return "".join(out[first:last + 1])
+
+
+def _awk_line_end(program: str, start: int) -> int:
+    """Where the line holding *start* ends: its newline, past any backslash-newline continuations."""
+    end = program.find("\n", start)
+    while end > 0 and program[end - 1] == "\\":
+        end = program.find("\n", end + 1)
+    return len(program) if end < 0 else end
 
 
 def _awk_regex_end(program: str, start: int) -> int | None:
