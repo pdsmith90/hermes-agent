@@ -139,3 +139,34 @@ def test_awk_first_unclosed_regex_of_a_line_divides(command, expected, monkeypat
 ])
 def test_awk_unclosed_regex_reading(program, code):
     assert interpreter_grammar._awk_code(program) == code
+
+
+# F2SF5: a `/` after `$` opens a regex (`$` is unary), and brackets in a regex are counted as gawk's lexer counts
+# them: inside a bracket expression only `[:` opens another (`[[:alpha:]/]` is one expression), and a `]` closes
+# one unless it is the expression's first member.
+_AWK_GAWK_SLASHES = [
+    ("awk '{ print $/\"/; system(\"reboot\") }' f.txt", _ASK),
+    ("awk '{ print $/\"/; print | \"sh\" }' f.txt", _ASK),
+    ("awk 'BEGIN { if (/[[:alpha:]/]\"/) x = 1; system(\"reboot\"); y = \"x\" }'", _ASK),
+    ("awk '/[[:space:]/]+|^x/ { print }' f.txt", _ALLOW),
+    ("awk '/[^[:space:]/]+|^x/ { print \"a|b\" }' f.txt", _ALLOW),
+    ("awk '{ print $NF/2 \" | \" $1 }' f.txt", _ALLOW),
+    ("awk '{ printf \"%.1f | %s\\n\", $5/1024/1024, $9 }' f.txt", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _AWK_GAWK_SLASHES)
+def test_awk_slashes_placed_as_gawk_lexes_them(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("program", "end"), [
+    ("/[]/]x/ y", 7),
+    ("/[^]/]x/ y", 8),
+    ("/[[:alpha:]/]\"/ y", 15),
+    ("/[[.a.]/ y", 8),
+    ("/[a[b]/ y", 7),
+    ("/[[:a/ y", None),
+])
+def test_awk_regex_end_counts_brackets_as_gawk(program, end):
+    assert interpreter_grammar._awk_regex_end(program, 0) == end

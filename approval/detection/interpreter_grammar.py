@@ -828,7 +828,9 @@ def _awk_slash_opens(out: list[str], closed_header: bool | None) -> bool | None:
         return not (last and out[last - 1] == previous)  # `i++ / 2` divides; after a lone sign an operand starts
     if previous == ")":
         return closed_header  # `if (x) /re/` starts a statement; `(a) / 2` divides
-    if previous.isalnum() or previous in "_$":
+    if previous == "$":
+        return True  # `$` is unary: its operand starts (`$/re/`; fix-2 review F2SF5)
+    if previous.isalnum() or previous == "_":
         return _awk_word_before(out, last) in _AWK_REGEX_KEYWORDS  # `print /re/`; `n / 2`, `getline / 2`
     return False if previous in "]." else None  # `a[i] / 2`, `1. / 2`
 
@@ -853,18 +855,23 @@ def _awk_line_end(program: str, start: int) -> int:
 
 def _awk_regex_end(program: str, start: int) -> int | None:
     """Where the regex literal opened by the ``/`` at *start* ends (after its closing ``/``), or None when the
-    line ends first. A ``/`` inside a bracket expression does not close it."""
-    index, members = start + 1, None  # where the open bracket expression's members start
+    line ends first. A ``/`` inside a bracket expression does not close it. Brackets are counted as gawk's lexer
+    counts them (awkgram.y, yylex): a ``[`` opens one outside a bracket expression, and inside one only before
+    ``:`` (``[[:alpha:]/]``); a ``]`` closes one unless it is the expression's first member (fix-2 review
+    F2SF5)."""
+    index, depth, members = start + 1, 0, -1  # open brackets; where the outer expression's members start
     while index < len(program) and program[index] != "\n":
         char = program[index]
         if char == "\\":
             index += 2
             continue
-        if members is not None:
-            members = None if char == "]" and index > members else members  # `[]…]`: a first `]` is a member
-        elif char == "[":
-            members = index + 1 + program.startswith("^", index + 1)
-        elif char == "/":
+        if char == "[" and (not depth or program.startswith(":", index + 1)):
+            depth += 1
+            if depth == 1:
+                members = index + 1 + program.startswith("^", index + 1)
+        elif char == "]" and depth and index != members:  # `[]…]`: a first `]` is a member
+            depth -= 1
+        elif char == "/" and not depth:
             return index + 1
         index += 1
     return None
