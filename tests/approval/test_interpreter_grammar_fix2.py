@@ -188,3 +188,31 @@ _ASSIGNMENT_POSITIONS = [
 @pytest.mark.parametrize(("command", "expected"), _ASSIGNMENT_POSITIONS)
 def test_a_list_is_data_only_at_an_assignment_position(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# FMF1 carriers: eval, ssh and a shell's -c parse their text again after the outer shell expanded the fetch in it,
+# so a list in double quotes there is read with the fetched words in it, and an array subscript among them runs.
+_CARRIER_REPARSE = [
+    (f'eval "arr=($({_FETCH}))"', _REMOTE),
+    (f'eval "arr=( $({_FETCH}) )"', _REMOTE),
+    (f'ssh host "arr=($({_FETCH}))"', _REMOTE),
+    (f'ssh -p 22 host "arr=($({_FETCH}))"', _REMOTE),
+    (f'bash -c "arr=($({_FETCH}))"', _REMOTE),
+    (f'sh -c "arr=($({_FETCH}))"', _REMOTE),
+    (f'sudo bash -c "arr=($({_FETCH}))"', _REMOTE),
+    (f'bash -o pipefail -c "arr=($({_FETCH}))"', _REMOTE),
+    (f'su -c "arr=($({_FETCH}))" root', _REMOTE),
+    (f'su root --command="arr=($({_FETCH}))"', _REMOTE),
+    (f'eval "arr=($(echo $({_FETCH})))"', _REMOTE),
+    (f'bash script.sh "arr=($({_FETCH}))"', _ALLOW),
+    (f"ssh host 'arr=($({_FETCH}))'", _ALLOW),
+    (f'echo "arr=($({_FETCH}))"', _ALLOW),
+    (f"bash -c 'arr=($({_FETCH}))'", _ASK),
+    (f'eval "x=$({_FETCH})"', _ALLOW),
+    (f'bash -c "x=$({_FETCH})"', _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _CARRIER_REPARSE)
+def test_a_carrier_reparses_its_list(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

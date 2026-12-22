@@ -392,7 +392,112 @@ class FetchSubstitutionCommandMatcher:
                 lists = _ListScan(text) if lists is None else lists
                 if not _in_array_list(lists.regions, start):
                     return _SpanMatch(start, end)
-        return None
+        return _reparsed_list_fetch(text) if "=(" in text else None
+
+
+def _reparsed_list_fetch(text: str):
+    """A carrier's text that this shell expands a fetch into and the carrier parses again (``eval "arr=($(curl
+    …))"``, ``ssh host "…"``, ``bash -c "…"``): there the fetched words stand in a list of the code the carrier
+    runs, and the payload variant, which keeps the substitution, cannot tell double quotes from single ones (fix
+    review FMF1). Each such text is read as the carrier reads it, with each fetch the outer shell expands as a
+    marked word; a mark in a stored list matches."""
+    from approval.detection.patterns import _STRING_CARRIERS, _carrier_words
+    from approval.detection.stdin_programs import _command_with_procsubs
+
+    for start, end, word in _command_words(text):
+        name = _program_name(word)
+        if name not in _STRING_CARRIERS:
+            continue
+        command_end = _command_with_procsubs(text, start)[0]
+        words = _carrier_words(text, end, command_end)
+        for first, last, cut in _reparsed_words(name, [value for _, _, value in words]):
+            view, marks = _expanded_view(text, words[first:last], cut)
+            if marks and any(_in_array_list(_ListScan(view).regions, mark) for mark in marks):
+                return _SpanMatch(start, command_end)
+    return None
+
+
+_SHELL_VALUED = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+
+
+def _reparsed_words(name: str, values: list[str]) -> list[tuple[int, int, int]]:
+    """``(first, last, cut)``: the argument words a carrier joins and parses again, and how many characters of
+    their text are the carrier's own (an attached ``--command=``)."""
+    if name == "eval":
+        return [(0, len(values), 0)] if values else []
+    if name == "ssh":
+        return _ssh_remote_words(values)
+    if name in ("su", "runuser"):
+        return _su_command_words(values)
+    command, index = False, 0
+    while index < len(values):  # a shell: the first word after its options is the -c string, or a script
+        value = values[index]
+        if value in _SHELL_VALUED:
+            index += 2
+            continue
+        if value[:1] in "-+" and len(value) > 1 and value != "--":
+            command = command or (value[0] == "-" and value[1] != "-" and "c" in value)
+            index += 1
+            continue
+        if value == "--":
+            index += 1
+        break
+    return [(index, index + 1, 0)] if command and index < len(values) else []
+
+
+def _ssh_remote_words(values: list[str]) -> list[tuple[int, int, int]]:
+    from approval.detection.patterns import _SSH_OPTIONS_WITH_ARG
+
+    index = 0
+    while index < len(values) and values[index].startswith("-") and len(values[index]) > 1:
+        value, index = values[index], index + 1
+        if value == "--":
+            break
+        for k, char in enumerate(value[1:], start=1):
+            if char in _SSH_OPTIONS_WITH_ARG:
+                index += not value[k + 1:]
+                break
+    return [(index + 1, len(values), 0)] if index + 1 < len(values) else []  # after the host
+
+
+def _su_command_words(values: list[str]) -> list[tuple[int, int, int]]:
+    from approval.detection.patterns import _SU_OPTIONS_WITH_ARG
+
+    index = 0
+    while index < len(values):
+        value = values[index]
+        if value.startswith("--command="):
+            return [(index, index + 1, len("--command="))]
+        if value in ("-c", "--command") or re.fullmatch(r"-[A-Za-z]*c", value):
+            return [(index + 1, index + 2, 0)] if index + 1 < len(values) else []
+        index += 2 if len(value) == 2 and value[0] == "-" and value[1] in _SU_OPTIONS_WITH_ARG else 1
+    return []
+
+
+def _expanded_view(text: str, words: list, cut: int) -> tuple[str, list[int]]:
+    """The code a carrier receives in *words* (``(start, end, dequoted)`` spans of *text*), joined with blanks:
+    quotes removed, escapes resolved, and each substitution this shell expands that holds a fetch replaced by
+    one marked word. Returns the code without its first *cut* characters, and where the marks are in it."""
+    from approval.detection.parser_budget import _scan_shell
+
+    out, marks, size = [], [], 0
+    for n, (word_start, word_end, _) in enumerate(words):
+        if n:
+            out.append(" ")
+            size += 1
+        for kind, i, j, quote in _scan_shell(text, word_start, word_end, subst="uq"):
+            if kind == "quote":
+                continue
+            if kind == "subst" and _FETCH_WORD_RE.search(text, i, j):
+                marks.append(size)
+                piece = "x"
+            elif kind == "esc" and (quote is None or text[i + 1] in '$`"\\\n'):
+                piece = "" if text[i + 1] == "\n" else text[i + 1]
+            else:
+                piece = text[i:j]
+            out.append(piece)
+            size += len(piece)
+    return "".join(out)[cut:], [mark - cut for mark in marks if mark >= cut]
 
 
 # `NAME=(` / `NAME+=(` at a simple command's assignment position (also after declare, local, typeset, readonly or
