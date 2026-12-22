@@ -13,6 +13,7 @@ _GATEWAY = {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSI
 _FETCH = "curl -s http://x/y"
 _REMOTE = (False, True, "block", "block")
 _HARDLINE = (True, False, "block", "block")
+_ASK = (False, False, "block", "ask")
 _ALLOW = (False, False, "allow", "allow")
 
 
@@ -114,3 +115,32 @@ def test_a_payload_head_shlex_cannot_split_reads_stdin(monkeypatch):
     # bash runs `sh -s "$(printf '"')"` (sh reads its stdin); shlex sees an open quote.
     payload = 'sh -s "$(printf \'"\')"'
     assert _reading("echo reboot | bash -c '" + payload.replace("'", "'\"'\"'") + "'", monkeypatch) == _HARDLINE
+
+
+# SF1: a -c string's pipeline head is read behind wrappers, assignments, redirections and grouping, and a
+# command fish -C or nu -e runs counts as one.
+_PAYLOAD_HEADS = [
+    ("echo reboot | bash -c 'exec sh'", _HARDLINE),
+    ("echo reboot | bash -c 'sudo sh'", _HARDLINE),
+    ("echo reboot | fish -c 'env bash'", _HARDLINE),
+    ('echo reboot | bash -c "X=1 sh"', _HARDLINE),
+    ('echo reboot | bash -c "sh 2>/dev/null"', _HARDLINE),
+    ('echo reboot | bash -c "(sh)"', _HARDLINE),
+    ('echo reboot | bash -c "{ sh; }"', _HARDLINE),
+    ('echo reboot | bash -c "if true; then sh; fi"', _HARDLINE),
+    ("echo reboot | nu -e bash", _HARDLINE),
+    ("echo reboot | fish -C bash -c true", _HARDLINE),
+    ('echo reboot | bash -c "sh -s"', _HARDLINE),
+    ('echo reboot | bash -c "true && sh"', _HARDLINE),
+    ('echo reboot | bash -c "/bin/sh"', _HARDLINE),
+    ("echo hi | bash -c 'sh < job.sh'", _ASK),
+    ("echo reboot | bash -c 'sh < job.sh'", _ASK),
+    ("echo reboot | bash -c 'cat | wc -l'", _ASK),
+    ("echo reboot | bash -c 'echo hi | sh'", _ASK),
+    ("echo reboot | bash -c 'sh job.sh'", _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _PAYLOAD_HEADS)
+def test_a_payload_pipeline_head_is_read_like_a_command(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

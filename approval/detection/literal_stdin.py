@@ -96,8 +96,9 @@ def _reads_stdin_program(argv: list[str], rcfile: bool = True, depth: int = 0) -
         return False
     # bash's walk decides whether a -c string stands (a fish `--command` with no value is no command: fish refuses
     # it and the stdin reading stays); the shell's own grammar adds the commands it runs (`fish -c ls -c bash`).
+    # A command fish -C or nu -e runs is a payload too (`fish -C bash -c true`), though it is no bash -c.
     found, _ = _bash_exec_payload(argv[1:])
-    payload = _bash_exec_payload(argv[1:], name)[1] if found else None
+    payload = _bash_exec_payload(argv[1:], name)[1]
     # Past the depth cut the payload is not read, and counts as reading stdin (fail closed, review MF3).
     if payload and (depth >= _MAX_PAYLOAD_DEPTH or _payload_reads_stdin(payload, depth + 1)):
         return True
@@ -120,10 +121,48 @@ def _payload_reads_stdin(payload: str, depth: int) -> bool:
     for index, stage in enumerate(stages):
         if stage is None or (index and stages[index - 1] is not None):
             continue
-        tokens = _shell_segment_tokens(stage, 0)
-        if _reads_stdin_program(tokens, True, depth) if tokens is not None else _MAY_FEED_SHELL_RE.search(stage):
+        body, tokens = _payload_head(stage)
+        if tokens is None:
+            if _MAY_FEED_SHELL_RE.search(stage):
+                return True
+        elif _reads_stdin_program(tokens, True, depth) or _env_reads_stdin(body):
             return True
     return False
+
+
+# What may open a payload's pipeline head before its program: a subshell or group, and the compound keywords.
+_HEAD_OPENER_RE = re.compile(r"\s*+(?:\(|\{(?=\s)|(?:if|then|else|elif|do|while|until|!)(?=\s))")
+_OUTPUT_REDIRECT_RE = re.compile(r">[>|]?")
+
+
+def _payload_head(stage: str) -> tuple[str, list[str] | None]:
+    """``(body, argv)`` of a payload's pipeline head, read as the top level reads a stage (review SF1): past a
+    subshell, group or compound opener (and the subshell's own ``)``), its wrappers, assignments and leading
+    redirections peeled (``wrappers._wrapper_prefix_end``), and its output redirections dropped
+    (``sh 2>/dev/null``). An input redirection stays: it replaces stdin, and its file reads as the script.
+    *argv* is None when shlex cannot split the head."""
+    from approval.detection.patterns import _shell_segment_tokens
+    from approval.detection.wrappers import _wrapper_prefix_end
+
+    pos, subshells = 0, 0
+    while opener := _HEAD_OPENER_RE.match(stage, pos):
+        subshells, pos = subshells + stage.endswith("(", 0, opener.end()), opener.end()
+    body = stage[pos:].strip()
+    while subshells and body.endswith(")"):
+        body, subshells = body[:-1].rstrip(), subshells - 1
+    tokens = _shell_segment_tokens(body, _wrapper_prefix_end(body, 0))
+    if tokens is None:
+        return body, None
+    argv, index = [], 0
+    while index < len(tokens):
+        if _OUTPUT_REDIRECT_RE.fullmatch(tokens[index]) and not (argv and argv[-1] == "0"):
+            if argv and argv[-1].isdigit():
+                argv.pop()  # the fd of `2>`
+            index += 2  # the operator and its file
+            continue
+        argv.append(tokens[index])
+        index += 1
+    return body, argv
 
 
 def _interactive(argv: list[str]) -> bool:
