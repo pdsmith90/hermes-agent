@@ -26,6 +26,7 @@ is itself such a substitution (``$(curl …)``, ``"$(curl …)"``, `` `curl …`
 command, like ``eval "$(curl …)"`` (decision 78). Heuristic hardening, not a security boundary.
 """
 
+import functools
 import re
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "expect", "r"})
@@ -250,6 +251,15 @@ def _fetches(body: str) -> bool:
     return bool(re.match(PROCSUB_FETCH, "(" + body))
 
 
+@functools.lru_cache(maxsize=16)
+def _command_words(text: str) -> tuple:
+    """``patterns._iter_shell_command_word_spans(text)``, walked once for the rules that read every command word
+    (they run on the same detection variants, one after another)."""
+    from approval.detection.patterns import _iter_shell_command_word_spans
+
+    return tuple(_iter_shell_command_word_spans(text))
+
+
 class _SpanMatch:
     """The truthy result a matcher's ``search`` returns: where the match starts."""
 
@@ -317,11 +327,11 @@ class GrammarCommandMatcher:
         self._procsub = procsub
 
     def search(self, text: str):
-        from approval.detection.patterns import _interpreter_family, _iter_shell_command_word_spans
+        from approval.detection.patterns import _interpreter_family
 
         if not _FETCH_WORD_RE.search(text):
             return None
-        for start, end, word in _iter_shell_command_word_spans(text):
+        for start, end, word in _command_words(text):
             name = _program_name(word)
             family = _interpreter_family(name)
             if family is None or (self._procsub and family not in GRAMMAR_FAMILIES):
@@ -352,11 +362,9 @@ class FetchSubstitutionCommandMatcher:
     '…'`` runs any shell code. Single quotes make it a literal name, which runs nothing fetched."""
 
     def search(self, text: str):
-        from approval.detection.patterns import _iter_shell_command_word_spans
-
         if not _FETCH_WORD_RE.search(text):
             return None
-        for start, end, word in _iter_shell_command_word_spans(text):
+        for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
                 return _SpanMatch(start, end)
         return None
