@@ -200,6 +200,23 @@ _EXECUTED = [
     "sudo -l reboot 2>err >$log; sh err",
     "sudo -l reboot 0<f >/dev/stdin; sh f",
     "sudo -l reboot 1<>f; sh f",
+    # A substitution reading stdin at a command position or as eval's code, however spaced (fix review MF3).
+    "sudo -l reboot | $(cat )",
+    "sudo -l reboot | $( cat )",
+    "sudo -l reboot | $(cat -)",
+    "sudo -l reboot | $(cat /dev/stdin)",
+    "sudo -l reboot | $(head -n 1)",
+    "sudo -l reboot | $(head -1)",
+    "sudo -l reboot | $(cat -) arg",
+    "sudo -l reboot | \"$(cat -)\"",
+    'sudo -l reboot | eval "$( cat )"',
+    'sudo -l reboot | eval "$(cat -)"',
+    'sudo -l reboot | eval "$(cat /dev/stdin)"',
+    "sudo -l reboot | `cat `",
+    "sudo -l reboot | `cat -`",
+    'sudo -l reboot | eval "`cat -`"',
+    "sudo -l reboot | nice $(cat -)",
+    "sudo -l reboot | $(tee /tmp/l)",
 ]
 
 _LITERAL_EXECUTED = [
@@ -300,6 +317,14 @@ _DATA = [
     "sudo -l reboot | xargs -I{} echo {}",
     "sudo -l reboot | eval echo",
     "sudo -l reboot | echo $(cat)",
+    # A substitution reading stdin that is not the command word, or that does not print stdin (fix review MF3).
+    'sudo -l reboot | echo "$(cat)"',
+    'sudo -l reboot | echo "$( cat -)"',
+    'sudo -l reboot | { x=$(cat); echo "$x"; }',
+    'sudo -l reboot | { x=$( cat - ); printf "%s\\n" "$x"; }',
+    "sudo -l reboot | grep x",
+    "sudo -l reboot | $(which grep) x",
+    "sudo -l reboot | $(cat x.txt)",
     "sudo -l reboot | sudo -s cat",
     "sudo -l ls | sudo su",
     'cat <<< "$(sudo -l reboot)"',

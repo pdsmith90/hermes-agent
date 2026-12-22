@@ -264,7 +264,7 @@ def _runs_stdin(stage: str, evals: int, nest: int, capped: list[str] | None) -> 
     with BASH_ENV / ENV), a group or eval code with such a program (``(sh)``, ``eval 'cat | sh'``), a launcher
     whose command is one (``su -c sh``), or xargs making the text its program (``xargs sudo``, ``xargs bash -c``)."""
     from approval.detection.literal_stdin import reads_stdin_stage
-    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _shell_segment_tokens
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _read_shell_word, _shell_segment_tokens
     from approval.detection.wrappers import _wrapper_prefix_end, launcher_payload
 
     group = _group_body(stage)
@@ -287,16 +287,18 @@ def _runs_stdin(stage: str, evals: int, nest: int, capped: list[str] | None) -> 
         if start == program:
             if payload := launcher_payload(name, tokens):
                 return _code_runs_stdin(payload, evals, nest + 1, capped)
-            return bool(tokens) and _program_runs_stdin(word, name, tokens, evals, nest, capped)
+            raw = _read_shell_word(segment, program)[2]
+            return bool(tokens) and _program_runs_stdin(word, name, tokens, raw, evals, nest, capped)
     return False
 
 
-def _program_runs_stdin(word: str, name: str, tokens: list[str], evals: int, nest: int,
+def _program_runs_stdin(word: str, name: str, tokens: list[str], raw: str, evals: int, nest: int,
                         capped: list[str] | None) -> bool:
     """The runners one step from a blocked form (review S4): a shell whose ``-c`` code runs its stdin (``sh -c
     sh``, ``bash -c 'cat | sh'``), ``su`` / ``runuser`` with no command and ``sudo -s`` / ``-i`` with none (each
     starts a shell on stdin), ``$SHELL``, and a command word that is what a substitution reading stdin prints
-    (``$(cat)``, also as eval's code: ``eval "$(cat)"``)."""
+    (``$(cat)``, also as eval's code: ``eval "$(cat)"``). That last is the program word *raw* as the shell reads
+    it, so its code is judged whole however it is spaced (``$( cat - )``, fix review MF3); the tokens split it."""
     from approval.detection.literal_stdin import _reads_stdin_program
     from approval.detection.patterns import _SHELL_NAMES
     from approval.detection.stdin_programs import _bash_exec_payload
@@ -313,7 +315,7 @@ def _program_runs_stdin(word: str, name: str, tokens: list[str], evals: int, nes
     if name == "sudo":
         return any(option in ("--shell", "--login") or re.fullmatch(r"-[A-Za-z]*[is][A-Za-z]*", option)
                    for option in tokens[1:])
-    body = _substitution_body(tokens[0])
+    body = _substitution_body(raw)
     return body is not None and _passes_stdin(body)
 
 
