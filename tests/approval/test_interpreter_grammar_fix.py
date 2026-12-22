@@ -254,3 +254,19 @@ _R_CMD = [
 @pytest.mark.parametrize(("command", "expected"), _R_CMD)
 def test_r_cmd_runs_its_tool(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# SF5: a `>(…)` sink gets the fetched text as its stdin, like a pipe; its command ends at its `)`.
+_OUTPUT_PROCSUBS = [
+    (f"{_FETCH} | tee >(tclsh) >/dev/null", _REMOTE),
+    (f"{_FETCH} > >(R --no-save)", _REMOTE),
+    (f"{_FETCH} | tee >(lua -) >/dev/null", _REMOTE),
+    (f"{_FETCH} | tee >(R --version) >/dev/null", _ALLOW),
+    (f"{_FETCH} | tee >(grep R) >/dev/null", _ALLOW),
+    (f"{_FETCH} | tee >(tclsh x.tcl) >/dev/null", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _OUTPUT_PROCSUBS)
+def test_an_output_process_substitution_is_a_sink(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

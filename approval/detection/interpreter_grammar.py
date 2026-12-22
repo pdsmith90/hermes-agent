@@ -294,7 +294,9 @@ class _SpanMatch:
 class GrammarPipeMatcher:
     """``curl … | [wrappers] R --no-save``: an interpreter of :data:`GRAMMAR_FAMILIES` straight after a pipe
     from a fetch (behind the launchers ``patterns._PIPE_WRAPPERS_RE`` knows) whose argv reads its program from
-    stdin. The sink is found on quote-masked text unless a shell carrier makes quoted text code."""
+    stdin. The sink is found on quote-masked text unless a shell carrier makes quoted text code. An output
+    process substitution is a sink too (``| tee >(tclsh)``, ``> >(R --no-save)``; review SF5): its command
+    ends at its ``)``."""
 
     def search(self, text: str):
         from approval.detection.patterns import (
@@ -302,13 +304,11 @@ class GrammarPipeMatcher:
         from approval.detection.pipe_launchers import _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE
 
         fetch = _PIPE_FETCH_RE.search(text)
-        if fetch is None or "|" not in text[fetch.end():]:
+        if fetch is None or (text.find("|", fetch.end()) < 0 and text.find(">(", fetch.end()) < 0):
             return None
         sink_re = _sink_re(_PIPE_WRAPPERS_RE, _PIPE_PATH_PREFIX_RE)
         located = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
         for operator in _PIPE_ONLY_OPERATOR_RE.finditer(located, fetch.end()):
-            if located[operator.start()] != "|":
-                continue
             sink = sink_re.match(located, operator.end())
             if sink is None:
                 continue
