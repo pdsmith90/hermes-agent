@@ -1462,7 +1462,7 @@ def _execution_flag_findings(command: str):
                 yield ("script execution via heredoc", None)
             else:
                 if executable_name in _SHELL_NAMES:
-                    found, payload = _bash_exec_payload(args)
+                    found, payload = _bash_exec_payload(args, executable_name)
                     if found:
                         yield ("shell command via -c/-lc flag", payload)
                 if executable_name in _READ_TOOL_EXEC_FLAGS:
@@ -2279,7 +2279,7 @@ def _carried_splice(text: str, start: int, name: str) -> tuple[int, int, str, st
     elif name == "eval":
         carried = (_eval_payload(values), True)
     else:
-        found, payload = _bash_exec_payload(values)
+        found, payload = _bash_exec_payload(values, name)
         carried = (payload, True) if found else None
     if program is not None:
         # The program's own text stays as written; only the carrier and its options go. xargs feeds the

@@ -96,6 +96,20 @@ _READS_STDIN = {
 # here from patterns.py with _bash_exec_payload (2026-12-21).
 _BASH_OPTIONS_WITH_ARG = {"-O", "+O", "-o", "+o", "--init-file", "--rcfile"}
 _BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
+# fish(1) and nu's own invocation grammar (2026-12-22): getopt-style options whose value is the next word,
+# whatever it starts with, or attached; the letters and long names that are commands, and the long names that
+# take a value. fish's -c may be given more than once, -C / --init-command runs before it, and options may follow
+# a -c value (`fish -c ls -c reboot` runs both); the first other word is the script. nu's -e / --execute runs its
+# commands before the REPL. A long name may be any prefix getopt_long accepts; one that is a prefix of a command
+# option and of another is read as the command.
+_GETOPT_SHELLS = {
+    "fish": ("cCpdfoD", "cC", ("command", "init-command", "init-cmd"),
+             ("debug", "debug-output", "features", "profile", "profile-startup", "debug-stack-frames")),
+    "nu": ("ceImt", "ce", ("commands", "execute"),
+           ("include-path", "table-mode", "error-style", "threads", "config", "env-config", "log-level",
+            "log-target", "log-include", "log-exclude", "plugin-config", "plugins", "ide-goto-def", "ide-hover",
+            "ide-complete", "ide-check", "testbin", "experimental-options")),
+}
 
 
 def is_stdin_path(word: str) -> bool:
@@ -119,8 +133,49 @@ def long_command_option(args: list[str], index: int):
     return (2, [args[index + 1]]) if index + 1 < len(args) and not args[index + 1].startswith(("-", "+")) else None
 
 
-def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
-    """Return whether Bash ``-c`` occurs and the command string it owns.
+def _getopt_shell_commands(shell: str, args: list[str]) -> tuple[bool, list[str]]:
+    """``(found, commands)`` for fish or nu (:data:`_GETOPT_SHELLS`): whether a command option occurs, and the
+    values it has. A last command option with no value is found with none (xargs then gives it its items)."""
+    short_valued, short_commands, long_commands, long_valued = _GETOPT_SHELLS[shell]
+    found, commands, index = False, [], 0
+    while index < len(args):
+        word = args[index]
+        if word == "--" or not word.startswith("-") or word == "-":
+            break
+        value = None
+        if word.startswith("--"):
+            name, equals, attached = word[2:].partition("=")
+            names = [*long_commands, *long_valued]
+            exact = name if name in names else None
+            matches = [exact] if exact else [option for option in names if name and option.startswith(name)]
+            command = any(option in long_commands for option in matches)
+            if matches:
+                value = attached if equals else (args[index + 1] if index + 1 < len(args) else None)
+                index += 1 if equals else 2
+            else:
+                index += 1
+            if command:
+                found = True
+                commands += [value] if value is not None else []
+            continue
+        index += 1
+        for position, letter in enumerate(word[1:], start=1):
+            if letter in short_valued:
+                value = word[position + 1:]
+                if not value:
+                    value = args[index] if index < len(args) else None
+                    index += 1
+                if letter in short_commands:
+                    found = True
+                    commands += [value] if value is not None else []
+                break
+    return found, commands
+
+
+def _bash_exec_payload(args: list[str], shell: str | None = None) -> tuple[bool, str | None]:
+    """Return whether Bash ``-c`` occurs and the command string it owns. For fish and nu (*shell*), their own
+    option grammar (:func:`_getopt_shell_commands`) is read as well and its commands join the payload: the
+    stronger of the two readings stands.
 
     ``-c`` is an invocation flag, not an option that immediately consumes the
     next word. Shells keep parsing invocation options after it: in
@@ -152,7 +207,12 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
         found_c = found_c or "c" in chars  # `+c` is the command-string flag too
         consumed_option_arg = "O" in chars or "o" in chars
         index += 1 + int(consumed_option_arg)
-    payload = "\n".join(commands + ([args[index]] if found_c and index < len(args) else []))
+    commands += [args[index]] if found_c and index < len(args) else []
+    if shell in _GETOPT_SHELLS:
+        found_getopt, getopt_commands = _getopt_shell_commands(shell, args)
+        found_c = found_c or found_getopt
+        commands = list(dict.fromkeys(commands + getopt_commands))
+    payload = "\n".join(commands)
     return found_c or bool(commands), payload or None
 
 
@@ -314,8 +374,8 @@ def _xargs_stdin_program(start: int, words, values: list[str]):
     args = argv[1:]
     family = _interpreter_family(name)
     if name in _SHELL_NAMES:
-        found, code = _bash_exec_payload(args)
-        if found and code is not None and _bash_exec_payload([*args, "{}"])[1] != code:
+        found, code = _bash_exec_payload(args, name)
+        if found and code is not None and _bash_exec_payload([*args, "{}"], name)[1] != code:
             code = None  # `fish --command=: -c`: the last flag has no value, so xargs's items are its code
     elif family is not None and (flag := _interpreter_exec_flag(family, args)):
         found = True
