@@ -248,3 +248,21 @@ _R_BATCH_QUOTED = [
 @pytest.mark.parametrize(("command", "expected"), _R_BATCH_QUOTED)
 def test_r_cmd_batch_reads_a_quoted_stdin_word(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F2N2: the shell drops the quotes of `R "CMD" sh` before R reads its words, so it is `R CMD sh`.
+_R_QUOTED_CMD = [
+    (f'{_FETCH} | R "CMD" sh', _REMOTE),
+    (f"{_FETCH} | R 'CMD' sh", _REMOTE),
+    (f'{_FETCH} | R "C"MD sh', _REMOTE),
+    (f'{_FETCH} | R --vanilla "CMD" bash -s', _REMOTE),
+    (f'{_FETCH} | R "CMD" BATCH -', _REMOTE),
+    (f'{_FETCH} | grep "CMD" sh', _ALLOW),
+    (f'{_FETCH} | R "CMD" check pkg', _ALLOW),
+    (f'{_FETCH} | R "CMD x" sh', _REMOTE),  # not CMD: R ignores the words and runs its stdin
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _R_QUOTED_CMD)
+def test_r_reads_a_quoted_cmd_word(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

@@ -49,10 +49,11 @@ class _Word:
         self.value = ""  # the first few characters of the unquoted text
 
     def text(self, command_words, redirect_target: bool) -> str:
-        """The word as written, or without its quotes when it is an option or (per the walker
-        *command_words*, asked only here) a command word; a redirection target is a file name."""
+        """The word as written, or without its quotes when it is an option, R's launcher word ``CMD``
+        (``R "CMD" sh`` runs sh; fix-2 review F2N2) or (per the walker *command_words*, asked only
+        here) a command word; a redirection target is a file name."""
         if self.quotes and self.plain and not redirect_target and (
-                self.value.startswith("-")
+                self.value.startswith("-") or self.value == "CMD"
                 or (any(key in command_words() for key in self.keys)
                     and not _ASSIGNMENT_RE.match(self.value) and self.value not in _RESERVED_WORDS)):
             for index in self.quotes:
