@@ -30,7 +30,7 @@ _SCRIPT_OPTIONS = {"r": ("-f", "--file="), "expect": ("-f", "-b")}
 
 def _launcher_wrappers_re(ws: str) -> str:
     launchers = "|".join([*(_pipe_launcher_re(n, *f, ws) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items()),
-                          _r_cmd_launcher_re(ws)])
+                          _r_cmd_launcher_re()])
     return rf"(?>{_PIPE_PATH_PREFIX_RE}(?:{launchers}){ws}++)*+"
 
 

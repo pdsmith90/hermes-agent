@@ -45,12 +45,17 @@ def _pipe_launcher_re(name: str, short: str, long_opts: tuple, ws: str = r"\s") 
     return rf"{name}(?:{ws}++(?>{args}))*+"
 
 
-def _r_cmd_launcher_re(ws: str = r"\s") -> str:
+def _r_cmd_launcher_re() -> str:
     """``R … CMD``: R.sh.in takes CMD at any position before ``--args`` and runs ``bin/Rcmd``, which runs the next
     word, any program on the path, with the rest ("An Introduction to R", B.1). ``R … CMD BATCH [options]`` runs
-    the file after it (fork, 2026-12-22, review SF4)."""
-    word = rf"(?!(?:--args|CMD)(?![^\s|;&<>])){_PIPE_WORD_RE}"
-    return rf"R(?:{ws}++{word})*+{ws}++CMD(?:{ws}++BATCH(?:{ws}++-{_PIPE_WORD_RE})*+)?"
+    the file after it (fork, 2026-12-22, review SF4). Before CMD only R's own option shapes count: an option word,
+    or -g / -d / -f / -e (--gui, --debugger) with its value. A newline ends the command (a backslash-newline
+    continues it), and the collapsed-whitespace detection variant turns it into a space, so taking any word let a
+    later line's CMD make R a launcher (fix review FSF3)."""
+    ws = r"(?:[^\S\n]|\\\n)++"
+    valued = rf"(?-i:-[gdfe]|--gui|--debugger){ws}{_PIPE_WORD_RE}"
+    option = rf"(?!['\"]?--args(?![^\s|;&<>]))(?=['\"]?-){_PIPE_WORD_RE}"
+    return rf"R(?:{ws}(?>{valued}|{option}|{_PIPE_BLANK_WORD_RE}))*+{ws}CMD(?:{ws}BATCH(?:{ws}-{_PIPE_WORD_RE})*+)?"
 
 
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
