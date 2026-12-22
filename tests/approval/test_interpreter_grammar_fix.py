@@ -8,6 +8,7 @@ from approval import gate
 from approval.detection.interpreter_grammar import awk_programs, awk_runs_command, interpreter_reading
 from approval.detection.literal_stdin import _MAX_PAYLOAD_DEPTH
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
+from approval.detection.stdin_programs import _bash_exec_payload
 
 _CRON = {"HERMES_CRON_SESSION": "1"}
 _GATEWAY = {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSION_PLATFORM": "telegram"}
@@ -270,3 +271,35 @@ _OUTPUT_PROCSUBS = [
 @pytest.mark.parametrize(("command", "expected"), _OUTPUT_PROCSUBS)
 def test_an_output_process_substitution_is_a_sink(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# SF6: nu's value-taking long flags, and an unknown long flag read both as a switch and as taking a value.
+_NU = [
+    ("nu --log-file /tmp/l -c reboot", _HARDLINE),
+    ("nu --config-home /tmp/c -c reboot", _HARDLINE),
+    ("nu --mcp-transport stdio -c reboot", _HARDLINE),
+    ("nu --mcp-port 9 -c reboot", _HARDLINE),
+    ("nu --mcp-host h -c reboot", _HARDLINE),
+    ("nu --mcp-allowed-hosts h -c reboot", _HARDLINE),
+    ("nu --mcp-allowed-origins o -c reboot", _HARDLINE),
+    ("nu --some-new-flag v -c reboot", _HARDLINE),
+    ("nu --some-new-flag -c reboot", _HARDLINE),
+    ("nu --log-file /tmp/l script.nu", _ALLOW),
+    ("nu --some-new-flag v script.nu", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _NU)
+def test_nu_long_flags(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(("args", "payload"), [
+    (["--log-file", "/tmp/l", "-c", "ls"], "ls"),
+    (["--x1", "a", "--x2", "b", "-c", "ls"], "ls"),
+    (["--x1", "-c", "ls"], "ls"),
+    (["--x1", "s.nu", "-c", "ls"], "ls"),
+    (["s.nu", "-c", "ls"], None),
+])
+def test_nu_unknown_long_flag_is_read_both_ways(args, payload):
+    assert _bash_exec_payload(args, "nu")[1] == payload

@@ -105,15 +105,19 @@ _BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
 # take a value. fish's -c may be given more than once, -C / --init-command runs before it, and options may follow
 # a -c value (`fish -c ls -c reboot` runs both); the first other word is the script. nu's -e / --execute runs its
 # commands before the REPL. A long name may be any prefix getopt_long accepts; one that is a prefix of a command
-# option and of another is read as the command.
+# option and of another is read as the command. nu's long table follows nushell's CLI_FLAGS (review SF6), and nu
+# takes no prefix: any long word it does not list exactly is read both as a switch and as taking the next word
+# (_BOTH_WAYS_LONG), and what either reading finds stands, so a flag added in a later nu cannot hide a -c.
 _GETOPT_SHELLS = {
     "fish": ("cCpdfoD", "cC", ("command", "init-command", "init-cmd"),
              ("debug", "debug-output", "features", "profile", "profile-startup", "debug-stack-frames")),
     "nu": ("ceImt", "ce", ("commands", "execute"),
            ("include-path", "table-mode", "error-style", "threads", "config", "env-config", "log-level",
             "log-target", "log-include", "log-exclude", "plugin-config", "plugins", "ide-goto-def", "ide-hover",
-            "ide-complete", "ide-check", "testbin", "experimental-options")),
+            "ide-complete", "ide-check", "testbin", "experimental-options", "log-file", "config-home",
+            "mcp-transport", "mcp-port", "mcp-host", "mcp-allowed-hosts", "mcp-allowed-origins")),
 }
+_BOTH_WAYS_LONG = frozenset({"nu"})
 
 
 def is_stdin_path(word: str) -> bool:
@@ -139,41 +143,43 @@ def long_command_option(args: list[str], index: int):
 
 def _getopt_shell_commands(shell: str, args: list[str]) -> tuple[bool, list[str]]:
     """``(found, commands)`` for fish or nu (:data:`_GETOPT_SHELLS`): whether a command option occurs, and the
-    values it has. A last command option with no value is found with none (xargs then gives it its items)."""
+    values it has. A last command option with no value is found with none (xargs then gives it its items).
+
+    The walk runs backwards: ``walks[i]`` is what the options from ``args[i]`` on find, so a word read two ways
+    (:data:`_BOTH_WAYS_LONG`) joins two later walks without walking either twice."""
     short_valued, short_commands, long_commands, long_valued = _GETOPT_SHELLS[shell]
-    found, commands, index = False, [], 0
-    while index < len(args):
+    names, size = (*long_commands, *long_valued), len(args)
+    walks: list[tuple[bool, tuple[str, ...]]] = [(False, ())] * (size + 2)
+    for index in range(size - 1, -1, -1):
         word = args[index]
         if word == "--" or not word.startswith("-") or word == "-":
-            break
-        value = None
+            continue  # the first operand ends the options
+        found, commands, after = False, (), index + 1
         if word.startswith("--"):
             name, equals, attached = word[2:].partition("=")
-            names = [*long_commands, *long_valued]
-            exact = name if name in names else None
-            matches = [exact] if exact else [option for option in names if name and option.startswith(name)]
-            command = any(option in long_commands for option in matches)
+            matches = [name] if name in names else [option for option in names if name and option.startswith(name)]
             if matches:
-                value = attached if equals else (args[index + 1] if index + 1 < len(args) else None)
-                index += 1 if equals else 2
-            else:
-                index += 1
-            if command:
-                found = True
-                commands += [value] if value is not None else []
-            continue
-        index += 1
-        for position, letter in enumerate(word[1:], start=1):
-            if letter in short_valued:
-                value = word[position + 1:]
-                if not value:
-                    value = args[index] if index < len(args) else None
-                    index += 1
-                if letter in short_commands:
-                    found = True
-                    commands += [value] if value is not None else []
-                break
-    return found, commands
+                value = attached if equals else (args[index + 1] if index + 1 < size else None)
+                after = index + 1 if equals else index + 2
+                if any(option in long_commands for option in matches):
+                    found, commands = True, (value,) if value is not None else ()
+            if shell in _BOTH_WAYS_LONG and name not in names and not equals:
+                # Taking the next word (as the prefix reading above, if any) and as a switch: both stand.
+                valued, switch = walks[index + 2], walks[index + 1]
+                walks[index] = (found or valued[0] or switch[0], tuple(dict.fromkeys(commands + valued[1] + switch[1])))
+                continue
+        else:
+            for position, letter in enumerate(word[1:], start=1):
+                if letter in short_valued:
+                    value = word[position + 1:]
+                    if not value:
+                        value, after = (args[index + 1] if index + 1 < size else None), index + 2
+                    if letter in short_commands:
+                        found, commands = True, (value,) if value is not None else ()
+                    break
+        rest = walks[after]
+        walks[index] = (found or rest[0], tuple(dict.fromkeys(commands + rest[1])))
+    return walks[0][0], list(walks[0][1])
 
 
 def _bash_exec_payload(args: list[str], shell: str | None = None) -> tuple[bool, str | None]:
