@@ -33,7 +33,7 @@ import shlex
 
 from approval.detection.arith_code import arithmetic_fetch, marks_in_code
 from approval.detection.group_stdin import group_procsub_fetch
-from approval.detection.shell_heredoc import data_heredoc_bodies
+from approval.detection.shell_heredoc import data_heredoc_bodies, one_command_substitution
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
@@ -398,7 +398,7 @@ class FetchSubstitutionCommandMatcher:
         lists, data_bodies = None, None
         for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
-                if "<<" in text and _in_data_heredoc(text, start, data_bodies := (
+                if "<<" in text and _in_data_heredoc(text, start, end, data_bodies := (
                         data_bodies if data_bodies is not None else data_heredoc_bodies(text))):
                     continue
                 if "=(" not in text:  # no list can hold it
@@ -421,14 +421,16 @@ class FetchSubstitutionCommandMatcher:
         return _reparsed_list_fetch(text)
 
 
-def _in_data_heredoc(text: str, start: int, bodies: list[tuple[int, int, bool]]) -> bool:
+def _in_data_heredoc(text: str, start: int, end: int, bodies: list[tuple[int, int, bool]]) -> bool:
     """Whether the word at *start* is a line of a heredoc body a program that runs no code reads (round 3 group
     (d), item 5): the floors read body lines as commands, but a quoted body is literal text, and in an unquoted one
-    a fetch that opens the line is substituted into the data (``echo "$(curl …)"``). Elsewhere in an unquoted body
-    (``$($(curl …))``) it is still a command."""
+    a fetch that opens the line is substituted into the data (``echo "$(curl …)"``) when it is one simple command.
+    Elsewhere in an unquoted body (``$($(curl …))``), and as a list that runs what it fetched (``$(curl … -o /tmp/a;
+    sh /tmp/a)``, fix round 1 DMF4), it is still a command."""
     for body_start, body_end, quoted in bodies:
         if body_start <= start < body_end:
-            return quoted or not text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t")
+            return quoted or (not text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t")
+                              and one_command_substitution(text[start:end]))
     return False
 
 

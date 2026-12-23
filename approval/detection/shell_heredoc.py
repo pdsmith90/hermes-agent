@@ -412,6 +412,21 @@ def _write_targets(owner: str) -> list[str] | None:
     return targets
 
 
+def one_command_substitution(word: str) -> bool:
+    """Whether *word* is one ``$(…)`` (or backtick) substitution whose body is a single simple command: no list, pipe,
+    background job, line break or nested substitution (fix round 1 DMF4: ``$(curl … -o /tmp/a; sh /tmp/a)`` runs
+    the file it fetched)."""
+    word = word[1:-1] if len(word) > 1 and word.startswith('"') and word.endswith('"') else word
+    if word.startswith("$(") and word.endswith(")"):
+        body = word[2:-1]
+    elif len(word) > 1 and word.startswith("`") and word.endswith("`"):
+        body = word[1:-1]
+    else:
+        return False
+    masked = _mask_simple_quotes(body.lstrip())  # a detection variant breaks the line after `$(`
+    return not any(marker in masked for marker in (";", "&", "|", "\n", "`", "$(", "<(", ">(", "(", ")"))
+
+
 def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
     """``(start, end, quoted)`` of each heredoc body (terminator line included) that a program which runs no code
     reads (:data:`_DATA_OWNER_RE`, behind value-only wrappers), whose output goes only to text filters or a plain
