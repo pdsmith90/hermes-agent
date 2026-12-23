@@ -167,7 +167,8 @@ _HEREDOC_ROWS = [
     (f"bin/cat <<'EOF' > notes.txt\n{_P}\nEOF", _BLOCK),
     (f"/tmp/x/cat <<'EOF'\n{_P}\nEOF", _BLOCK),
     (f"./timeout 5 cat <<'EOF'\n{_P}\nEOF", _BLOCK),
-    # a command hidden behind quoting or an escape before the owner
+    # a command behind quoting before the owner (`'at' now` runs at; a quoted `#` starts no comment), and an escaped
+    # separator, which bash keeps as text but the floor's unescaped variant reads as one (fail closed)
     (f"echo 'a\n#'; at now\ncat > /tmp/notes.txt <<'EOF'\n{_P}\nEOF", _BLOCK),
     (f"echo a\\; at now\ncat > /tmp/notes.txt <<'EOF'\n{_P}\nEOF", _BLOCK),
     (f"'at' now\ncat > /tmp/notes.txt <<'EOF'\n{_P}\nEOF", _BLOCK),
