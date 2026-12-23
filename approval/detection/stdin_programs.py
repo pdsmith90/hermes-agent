@@ -145,6 +145,8 @@ _RUBY_DATA_NAMES = frozenset((
     "strip chomp sort do end if unless else elsif then nil true false and or not while until begin rescue ensure "
     "return next break in case when STDIN ARGF JSON").split())
 _RUBY_NAME_RE = re.compile(r"(?<![\w$@-])[A-Za-z_]\w*[?!]?")
+# A label that opens a hash or an argument (`{a: 1}`, `f(b: 2)`) is a symbol, no call: not `A::B`, not `c ?d:e`.
+_RUBY_LABEL_RE = re.compile(r"(?<=[{,(])(\s*)[A-Za-z_]\w*:(?!:)")
 _RUBY_LOCAL_RE = re.compile(r"(?<![\w$@.:-])([a-z_]\w*)\s*=(?![=~>])")
 
 # Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
@@ -514,7 +516,8 @@ def _evaluates_stdin(family: str, values: list[str]) -> bool:
 
 def _ruby_names_plain(code: str) -> bool:
     """Whether every name in the Ruby *code* is in :data:`_RUBY_DATA_NAMES` or is a local assigned before its first
-    use and reaches nothing (:data:`_REACHING_WORDS`)."""
+    use and reaches nothing (:data:`_REACHING_WORDS`). Labels are no names."""
+    code = _RUBY_LABEL_RE.sub(r"\1:", code)
     first_use: dict[str, int] = {}
     for match in _RUBY_NAME_RE.finditer(code):
         first_use.setdefault(match.group(), match.start())
