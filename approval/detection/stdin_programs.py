@@ -292,6 +292,8 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
     if name in _SOURCE_WORDS or name in _SHELL_NAMES:
         if (fd_fed := _fd_procsub_splice(text, start) or _stdin_option_splice(text, start)) is not None:
             return fd_fed
+        if name in _SOURCE_WORDS and (printed := _printed_procsub_splice(text, words[0][1])) is not None:
+            return (start, *printed, None)
         stdin = name in _SOURCE_WORDS and bool(values) and is_stdin_path(values[0])
         return (start, words[1][1], " \nsh", None) if stdin else None
     if name == "env":
@@ -302,6 +304,27 @@ def program_splice(text: str, start: int, name: str, words: list[tuple[int, int,
     if family is not None and _evaluates_stdin(family, values):
         return start, words[-1][1], " \n" + name, None
     return None
+
+
+def _printed_procsub_splice(text: str, after: int):
+    """``source <(echo X)`` / ``. <(printf '%s' X)``: source runs what the process substitution prints, so the
+    command reads as ``eval X``, X as written (round 3 group (d), item 47). ``(end, replacement)`` or None."""
+    from approval.detection.parser_budget import _scan_dollar_paren_end
+    from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _read_shell_word
+
+    opened = len(text) - len(text[after:].lstrip(" \t"))
+    if not text.startswith("<(", opened) or (close := _scan_dollar_paren_end(text, opened)) is None:
+        return None
+    start, pos, word = _read_shell_word(text, opened + 2)
+    program = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1]
+    if program not in ("echo", "printf") or pos >= close:
+        return None
+    fmt = pos
+    while (option := _read_shell_word(text, pos))[0] < close - 1 and (
+            program == "echo" and re.fullmatch(r"-[neE]+", option[2]) or program == "printf" and pos == start + len(word)):
+        pos = option[1]  # echo's -n / -e / -E, printf's format
+    code = text[pos:close - 1].strip() or text[fmt:close - 1].strip()  # printf with no argument prints its format
+    return (close, " \neval " + code) if code else None
 
 
 def _fd_procsub_splice(text: str, start: int):

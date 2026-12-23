@@ -32,6 +32,7 @@ import re
 import shlex
 
 from approval.detection.arith_code import arithmetic_fetch, marks_in_code
+from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import data_heredoc_bodies
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
@@ -381,6 +382,8 @@ class GrammarCommandMatcher:
                 return _SpanMatch(start, end)
             if reading.stdin and stdin_procsub is not None and _fetches(stdin_procsub):
                 return _SpanMatch(start, end)
+        if self._procsub and (opener := group_procsub_fetch(text)) is not None:
+            return _SpanMatch(opener, opener + 1)
         return None
 
 
