@@ -196,7 +196,8 @@ def _numeric_curl(segment: str) -> bool:
         k += 1
     urls, outputs, formats = values["--url"], values["--output"], values["--write-out"]
     return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
-            and all(out == "/dev/null" or (out != "-" and not out.startswith(("/dev/", "/proc/"))) for out in outputs)
+            and all(out == "/dev/null" or (re.fullmatch(r"[\w./~+,-]+", out) and out != "-"
+                                           and not out.startswith(("/dev/", "/proc/"))) for out in outputs)
             and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
 
 

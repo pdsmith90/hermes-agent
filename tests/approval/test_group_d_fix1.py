@@ -293,6 +293,10 @@ _ARITH_ROWS = [
     ("[[ $(curl -s -o /dev/null -w '%{size_download}' https://x.example/health) -gt 0 ]]", _ALLOW),
     ("[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]", _ALLOW),
     ("[[ $(curl -s -o /tmp/page.html -w '%{http_code}' https://x.example/health) -eq 200 ]]", _ALLOW),
+    # ... but not when the output file is a variable or names stdout
+    ("[[ $(curl -s -o \"$f\" -w '%{http_code}' https://x.example/health) -eq 200 ]]", _BLOCK),
+    ("[[ $(curl -s -o /dev/stdout -w '%{http_code}' https://x.example/health) -eq 200 ]]", _BLOCK),
+    ("[[ $(curl -s -o /proc/self/fd/1 -w '%{http_code}' https://x.example/health) -eq 200 ]]", _BLOCK),
     ("declare -i code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health)", _ALLOW),
     ("f() { local -i code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health); }", _ALLOW),
     ("let code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health)", _ALLOW),
