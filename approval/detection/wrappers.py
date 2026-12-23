@@ -218,7 +218,8 @@ def _is_env_split_option(base: str, word: str) -> bool:
     if base != "env":
         return False
     if word.startswith("--"):
-        return word.split("=", 1)[0] == "--split-string"
+        from approval.detection.env_split import env_long_option
+        return env_long_option(word.split("=", 1)[0]) == "--split-string"
     return _short_bundle(base, word)[1] == "-S"
 
 

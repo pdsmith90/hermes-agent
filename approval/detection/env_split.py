@@ -11,6 +11,24 @@ from approval.detection import parser_budget as _parser_budget
 _ENV_SPLIT_EXPANSION_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 _ENV_SPLIT_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _ENV_SPLIT_MARKER_RE = re.compile("\0(\\d+|Q)\0")  # \0N\0: the Nth expansion; \0Q\0: a quote opened here
+# GNU env's long options (coreutils 9 `env --help`), True for those that take the next word as their value (the
+# signal options take theirs attached only). getopt_long takes any unambiguous prefix, `--s` through
+# `--split-strin` included: no other env option starts with `s` (round 3 group (d), item 46; review F4L3).
+_ENV_LONG_OPTIONS = {
+    "--argv0": True, "--chdir": True, "--env0-from": True, "--split-string": True, "--unset": True,
+    "--block-signal": False, "--debug": False, "--default-signal": False, "--help": False,
+    "--ignore-environment": False, "--ignore-signal": False, "--list-signal-handling": False, "--null": False,
+    "--version": False,
+}
+
+
+def env_long_option(name: str) -> str:
+    """The GNU env long option the word *name* (no ``=value``) stands for: ``--split-s`` is ``--split-string``. An
+    exact name, an unknown one or an ambiguous prefix (``--i``, which env refuses) comes back unchanged."""
+    if name in _ENV_LONG_OPTIONS or not name.startswith("--"):
+        return name
+    hits = [option for option in _ENV_LONG_OPTIONS if option.startswith(name)]
+    return hits[0] if len(hits) == 1 else name
 
 
 def _split_env_string(payload: str) -> list[str] | None:
@@ -166,12 +184,15 @@ def _env_split_payload(tokens: list[str], _depth: int = 0, *, unresolved: bool =
     while index < len(tokens):
         token = tokens[index]
         if token == "--" or not token.startswith("-"):
-            return None
+            # A split string env reads again as options runs what follows them (`-S '-i sh -c …'` runs sh).
+            return (shlex.join(tokens[index + (token == "--"):]) or None) if _depth else None
         option, equals, value = token.partition("=")
+        option = env_long_option(option)
         if option == "--split-string":
             attached = value if equals else None
         elif token.startswith("--"):
-            index += 2 if not equals and option in _COMMAND_WRAPPER_OPTIONS_WITH_ARG["env"] else 1
+            valued = _ENV_LONG_OPTIONS.get(option, option in _COMMAND_WRAPPER_OPTIONS_WITH_ARG["env"])
+            index += 2 if not equals and valued else 1
             continue
         else:
             # getopt bundle: the first valued option owns the rest of the word (`-iS'nice'`, `-uS`).

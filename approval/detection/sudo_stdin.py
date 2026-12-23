@@ -17,7 +17,7 @@ import re
 
 from agent.secret_scope import UnscopedSecretError, get_secret
 from approval.detection import parser_budget as _parser_budget
-from approval.detection.env_split import _env_split_payload, _split_env_string
+from approval.detection.env_split import _env_split_payload, _split_env_string, env_long_option
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _ARGV_CARRIERS, _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _PIPE_INTERPRETERS_RE, _SHELL_NAMES, _carrier_words,
@@ -101,7 +101,7 @@ def _env_split_operand(tokens: list[str]) -> str | None:
         following = tokens[index + 1] if index + 1 < len(tokens) else ""
         if token.startswith("--"):
             name, equals, value = token.partition("=")
-            if name == "--split-string":
+            if env_long_option(name) == "--split-string":
                 return value if equals else following
             index += 1 if equals or _option_kind("env", token) is None else 2
             continue
