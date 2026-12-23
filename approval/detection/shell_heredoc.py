@@ -358,3 +358,55 @@ def mask_heredoc_bodies_for_shell_scan(command: str, *, code_consumers: bool) ->
     bodies = [(start, max(start, command.rfind("\n", start, end - 1) + 1))
               for start, end in _inert_heredoc_body_ranges(command, consumer_re)]
     return _replace_ranges(command, bodies, keep_newlines=False)
+
+
+# Programs that print, count or store a heredoc body and run nothing in it (hardening round 3 group (d), item 5):
+# no option of theirs runs a command (`sort --compress-program` does, so sort is not here).
+_DATA_OWNER_RE = re.compile(
+    _CONSUMER_PREFIX + r"(?:cat|tee|grep|egrep|fgrep|head|tail|wc|uniq|cut|tr|nl)(?=\s|$)", re.IGNORECASE)
+_WRITE_TARGET_RE = re.compile(r"(?<![<>&\d])\d*>>?\|?\s*([^\s;&|<>]+)")
+_TEE_ARGS_RE = re.compile(r"(?<![\w./-])tee((?:\s+[^\s;&|<>]+)*)")
+# A written file that something runs later without this command naming it: a script, a shell's startup file, a
+# dotfile, a program or service directory (`cat >> ~/.bashrc <<'EOF'` stores code).
+_CODE_FILE_RE = re.compile(
+    r"\.(?:sh|bash|zsh|ksh|fish|py|pl|rb|js|mjs|ts|php|lua|r|ps1|service|timer)$|(?:rc|profile|login|logout|environment)$"
+    r"|(?:^|/)\.[^/]*$|\$|cron|systemd|/bin/|/etc/|autostart", re.IGNORECASE)
+
+
+def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
+    """``(start, end, quoted)`` of each heredoc body (terminator line included) that a program which runs no code
+    reads (:data:`_DATA_OWNER_RE`, behind value-only wrappers), whose output goes only to text filters or a file,
+    and whose written files no later text names (``cat > job.sh <<'EOF' … EOF`` then ``bash job.sh`` stays code).
+    An unquoted body still expands its substitutions here; the caller decides what that means. Empty past an
+    unparsable or unterminated heredoc."""
+    bodies: list[tuple[int, int, bool]] = []
+    command_start = 0 if "<<" in command else len(command)
+    while command_start < len(command):
+        command_end, specs, unknown_operator, operators, _owner = _scan_heredoc_command_unit(command, command_start)
+        if unknown_operator:
+            return bodies
+        if not specs:
+            command_start = command_end + 1
+            continue
+        body_cursor, unit = command_end + 1, []
+        for delimiter, strip_tabs, quoted, _opener in specs:
+            close_end = _find_heredoc_close(command, body_cursor, delimiter, strip_tabs, joins_continuations=not quoted)
+            if close_end is None:
+                return bodies
+            unit.append((body_cursor, close_end, quoted))
+            body_cursor = close_end
+        opener = command[command_start:command_end]
+        masked = _mask_simple_quotes(opener)
+        if not any(marker in masked for marker in ("$(", "`", "<(", ">(", "(", ")", "{", "}")) and \
+                _heredoc_feeds_only_inert_owner(command, command_start, command_end, specs[0][3], operators,
+                                                _DATA_OWNER_RE):
+            targets = [match.group(1) for match in _WRITE_TARGET_RE.finditer(opener)]
+            targets += [word for match in _TEE_ARGS_RE.finditer(opener) for word in match.group(1).split()
+                        if not word.startswith("-")]
+            later = command[body_cursor:]
+            names = [target.strip("'\"").rpartition("/")[2] for target in targets]
+            if not any(_CODE_FILE_RE.search(target.strip("'\"")) for target in targets) and (not later.strip() or not any(
+                    "$" in name or not name or name in later for name in names)):
+                bodies.extend(unit)
+        command_start = body_cursor
+    return bodies

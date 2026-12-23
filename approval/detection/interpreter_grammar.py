@@ -31,6 +31,8 @@ import functools
 import re
 import shlex
 
+from approval.detection.shell_heredoc import data_heredoc_bodies
+
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
 # R's options that take the next word as their value (the rest attach it with `=`).
@@ -389,9 +391,12 @@ class FetchSubstitutionCommandMatcher:
     def search(self, text: str):
         if not _FETCH_WORD_RE.search(text):
             return None
-        lists = None
+        lists, data_bodies = None, None
         for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
+                if "<<" in text and _in_data_heredoc(text, start, data_bodies := (
+                        data_bodies if data_bodies is not None else data_heredoc_bodies(text))):
+                    continue
                 if "=(" not in text:  # no list can hold it
                     return _SpanMatch(start, end)
                 lists = _ListScan(text) if lists is None else lists
@@ -406,6 +411,17 @@ class FetchSubstitutionCommandMatcher:
             if _in_spans(lists.spans, fetch):
                 return _SpanMatch(fetch, fetch + 1)
         return _reparsed_list_fetch(text)
+
+
+def _in_data_heredoc(text: str, start: int, bodies: list[tuple[int, int, bool]]) -> bool:
+    """Whether the word at *start* is a line of a heredoc body a program that runs no code reads (round 3 group
+    (d), item 5): the floors read body lines as commands, but a quoted body is literal text, and in an unquoted one
+    a fetch that opens the line is substituted into the data (``echo "$(curl …)"``). Elsewhere in an unquoted body
+    (``$($(curl …))``) it is still a command."""
+    for body_start, body_end, quoted in bodies:
+        if body_start <= start < body_end:
+            return quoted or not text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t")
+    return False
 
 
 def _reparsed_list_fetch(text: str, depth: int = 0):
