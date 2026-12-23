@@ -142,6 +142,9 @@ _NUMERIC_ROWS = [
     ("[[ $(curl -s --url @/tmp/u | wc -l) -gt 0 ]]", _BLOCK),
     # ... the DMF5 status checks keep their allow
     (f"x=1; [[ $(curl -s {_X} | wc -l) -gt $x ]]", _ALLOW),
+    (f"check() {{ {_S}; }}; check", _ALLOW),
+    (f"check; check() {{ {_S}; }}", _BLOCK),
+    (f"check() {{ sh; }}; check; {_S}", _BLOCK),
     (f"[[ $(curl -s {_X} -o- | wc -l) -gt 0 ]]", _ALLOW),
     (f"[[ $(curl -sS {_X} 2> /dev/null | wc -l) -gt 0 ]]", _ALLOW),
     (f"[[ $(/usr/bin/curl -s {_X} | wc -l) -gt 0 ]]", _ALLOW),
@@ -247,6 +250,8 @@ _RUBY_ROWS = [
     # ... decision 76's rows keep their ask
     (_R + "'puts JSON.parse(STDIN.read)[\"eval\"]'", _ASK),
     (_R + "'h = {\"eval\" => 1}; puts STDIN.read if h[\"eval\"]'", _ASK),
+    (_R + "'h = {a: 1, \"eval\" => 2}; puts STDIN.read'", _ASK),
+    (_R + "'h = {a: 1, \"eval\" => 2}; puts [Kernel, STDIN.read].inject(h.keys[1])'", _BLOCK),
     (_R + "'h = {\"eval\" => 1}; puts STDIN.read'", _ASK),
 ]
 
