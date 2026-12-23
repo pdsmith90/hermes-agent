@@ -939,7 +939,7 @@ def _awk_regex_end(program: str, start: int) -> int | None:
         if char == "\n":
             return None
         if char == "\\":
-            index += 2
+            index += 3 if program.startswith("\r\n", index + 1) else 2  # gawk joins a backslash-CRLF too
             continue
         if char == "[":
             depth += 1

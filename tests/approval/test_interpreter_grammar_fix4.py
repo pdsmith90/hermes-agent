@@ -99,6 +99,7 @@ _AWK_WRITTEN = [
     ("awk '{ if (x) /\"/; i++ / 2; system(\"reboot\"); m = 4 / 2 }' f.txt", _ASK),
     ("awk '{ if (x) /\"/; print (a) / 2; print | \"sh\"; m = 4 / 2 }' f.txt", _ASK),
     ("awk 'BEGIN { x = a \\\n/ 2; system(\"reboot\"); y = 4 / 2 }'", _ASK),
+    ("awk 'BEGIN { x = /a\\\r\n\"/; system(\"reboot\"); y = \"q\" }'", _ASK),
     ("awk '{ print /\"/; system(\"reboot\") }' f.txt", _ASK),
     ("awk '{ print $/\"/; system(\"reboot\") }' f.txt", _ASK),
     ("awk '{ print $/\"/; print | \"sh\" }' f.txt", _ASK),
