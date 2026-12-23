@@ -132,8 +132,10 @@ _REACHING_WORDS = frozenset((
 # evaluates `$_`).
 _ZERO_ARGUMENT_FAMILIES = frozenset({"python", "node", "bun", "deno"})
 # Ruby: a one-word literal used as an index or a hash key (`…)["eval"]`, `{"eval" => 1}`); an array literal's
-# element stays (`send(["eval"][0], …)`).
+# element stays (`send(["eval"][0], …)`). Only in code that calls no method by a name it computes: an index or a
+# key can be the name `send` or `method` then takes (`send(h.keys[0], STDIN.read)`; fix round 2, FDMF3).
 _KEY_LITERAL_RE = re.compile(r"""(?<=[\w)\]]\[)\s*(?:"\w+"|'\w+')(?=\s*\])|(?<=[{,])\s*(?:"\w+"|'\w+')(?=\s*=>)""")
+_NAME_DISPATCH_RE = re.compile(r"send|method|_get\b|respond_to|to_sym|to_proc|intern\b|\btry\b|\bcall\b")
 
 # Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
 # here from patterns.py with _bash_exec_payload (2026-12-21).
@@ -534,7 +536,7 @@ def _eval_calls_view(family: str, code: str) -> str:
     if family == "python":
         view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
             m.group(0)) else m.group(0)[0] * 2, view)
-    elif family == "ruby":
+    elif family == "ruby" and not _NAME_DISPATCH_RE.search(code):
         view = _KEY_LITERAL_RE.sub('""', view)
     elif family == "perl":
         view = re.sub(r"\beval(?=\s*\{)", "_x", view)
