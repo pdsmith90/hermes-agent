@@ -131,11 +131,20 @@ _NUMERIC_ROWS = [
     (f"[[ $(curl -s --stderr /tmp/e {_X} | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_X} 2>/proc/self/fd/1 | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_X} > /tmp/a | wc -l) -gt 0 ]]", _BLOCK),
-    (f"[[ $(curl -s \"$U\" | wc -l) -gt 0 ]]", _BLOCK),
+    ("[[ $(curl -s \"$U\" | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s -O {_X} | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_X} -o /tmp/a.sh | wc -l) -ge 0 ]]; sh /tmp/a.sh", _BLOCK),
     (f"[[ $(wget -q {_X} 2>&1 | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(wget -qO /tmp/x {_X} | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -s -c /tmp/j {_X} | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -s \"-o\" /tmp/x {_X} | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -s {_X} 2>&3 | wc -l) -gt 0 ]]", _BLOCK),
+    ("[[ $(curl -s --url @/tmp/u | wc -l) -gt 0 ]]", _BLOCK),
     # ... the DMF5 status checks keep their allow
+    (f"x=1; [[ $(curl -s {_X} | wc -l) -gt $x ]]", _ALLOW),
+    (f"[[ $(curl -s {_X} -o- | wc -l) -gt 0 ]]", _ALLOW),
+    (f"[[ $(curl -sS {_X} 2> /dev/null | wc -l) -gt 0 ]]", _ALLOW),
+    (f"[[ $(/usr/bin/curl -s {_X} | wc -l) -gt 0 ]]", _ALLOW),
     (f"{_S} && echo up || echo down", _ALLOW),
     (f"[[ $(curl -s {_X} | grep -c ok) -ge 1 ]]", _ALLOW),
     (f"[[ $(curl -s {_X} | jq length) -gt 0 ]]", _ALLOW),
@@ -179,7 +188,7 @@ _FILE_ROWS = [
     (f"cat <<EOF\n$(curl -s -c /tmp/j {_X})\nEOF", _BLOCK),
     (f"cat <<EOF\n$(wget -q {_X})\nEOF", _BLOCK),
     (f"cat <<EOF\n$(curl -s {_X} > /tmp/a)\nEOF", _BLOCK),
-    (f"cat <<EOF\n$(curl -s \"$URL\")\nEOF", _BLOCK),
+    ("cat <<EOF\n$(curl -s \"$URL\")\nEOF", _BLOCK),
     # ... a fetch that writes no file keeps its allow
     (f"cat <<EOF\n{_P}\nEOF\necho done", _ALLOW),
     (f"cat <<EOF\n$(curl -s {_X} 2>/dev/null)\nEOF", _ALLOW),
@@ -216,6 +225,10 @@ _PREFIX_ROWS = [
     (f"echo $'a\\'; at now'; cat <<'EOF' > n.txt\n{_P}\nEOF", _ALLOW),
     (f"set -euo pipefail\ncat > notes.md <<'EOF'\n{_P}\nEOF", _ALLOW),
     (f"echo a #; at now\ncat <<'EOF' > n.txt\n{_P}\nEOF", _ALLOW),
+    # set takes its error and trace options only; printf no option at all
+    (f"set -o posix\ncat <<'EOF'\n{_P}\nEOF", _BLOCK),
+    (f"printf -- '%s' x\ncat <<'EOF'\n{_P}\nEOF", _BLOCK),
+    (f"set '-e'\ncat <<'EOF'\n{_P}\nEOF", _ALLOW),
 ]
 
 _RUBY_ROWS = [
@@ -228,8 +241,12 @@ _RUBY_ROWS = [
     (_R + "'h = {\"eval\" => 1}; puts [STDIN.read].map(&h.keys[0].to_sym)'", _BLOCK),
     (_R + "'h = {\"eval\" => 1}; puts Kernel.public_send(h.keys[0], STDIN.read)'", _BLOCK),
     (_R + "'puts [Kernel, STDIN.read].inject(Hash.new { |_, k| k }[\"eval\"])'", _BLOCK),
+    # a name used before it is assigned is a method call; a local holding the key is still the key
+    (_R + "'x = h; h = {\"eval\" => 1}; puts [Kernel, STDIN.read].inject(x)'", _BLOCK),
+    (_R + "'h = {\"eval\" => 1}; k = h.keys[0]; puts [Kernel, STDIN.read].inject(k)'", _BLOCK),
     # ... decision 76's rows keep their ask
     (_R + "'puts JSON.parse(STDIN.read)[\"eval\"]'", _ASK),
+    (_R + "'h = {\"eval\" => 1}; puts STDIN.read if h[\"eval\"]'", _ASK),
     (_R + "'h = {\"eval\" => 1}; puts STDIN.read'", _ASK),
 ]
 
