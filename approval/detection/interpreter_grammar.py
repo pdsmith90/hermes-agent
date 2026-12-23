@@ -813,7 +813,7 @@ def _written_awk_argvs(args: list[str], variant: str, source: str) -> list | Non
     if read is None or written is None or len(read) != len(written):
         return None
     argvs = [argv for argv, seen in zip(written, read) if seen == args]
-    if any([_normalize_command_for_detection(word) for word in argv] != args for argv in argvs):
+    if any([_normalize_command_for_detection(word) for word in argv] != args for argv in set(map(tuple, argvs))):
         argvs.append(args)
     return argvs or None
 
