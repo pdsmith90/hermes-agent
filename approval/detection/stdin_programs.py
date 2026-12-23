@@ -97,6 +97,19 @@ _READS_STDIN = {
     "expect": r"\bstdin\b|/dev/stdin",
 }
 
+# What _eval_calls_view renames: a one-line string literal (a quote it holds escaped), one whose text may interpolate
+# (`"#{STDIN.read}"`, `"$x"`, `f"{x}"`, Tcl's `[…]`), a method of another object (the receivers that are the global
+# scope stay: `builtins.exec`, `globalThis.eval`), and a call whose arguments are only empty literals.
+_INERT_LITERAL_RE = re.compile(r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""")
+_INTERPOLATES_RE = re.compile(r"[$@{\[`]")
+_JS_METHOD_EVAL_RE = re.compile(r"(?<!globalThis)(?<!window)(?<!global)(?<!self)\.(?:eval)\b")
+_METHOD_EVAL_RE = {
+    "python": re.compile(r"(?<!\bbuiltins)(?<!__builtins__)\.(?:eval|exec|compile)\b"),
+    "node": _JS_METHOD_EVAL_RE, "bun": _JS_METHOD_EVAL_RE, "deno": _JS_METHOD_EVAL_RE,
+    "php": re.compile(r"(?:->|::)(?:eval|assert)\b"),
+}
+_CONSTANT_CALL_RE = re.compile(r"""\b\w+\s*\(\s*(?:""|'')\s*(?:,\s*(?:""|'')\s*)*\)""")
+
 # Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
 # here from patterns.py with _bash_exec_payload (2026-12-21).
 _BASH_OPTIONS_WITH_ARG = {"-O", "+O", "-o", "+o", "--init-file", "--rcfile"}
@@ -436,4 +449,20 @@ def _evaluates_stdin(family: str, values: list[str]) -> bool:
     if family not in _EVALUATES or not _interpreter_exec_flag(family, values):
         return False
     code = " ".join(values)
-    return bool(re.search(_EVALUATES[family], code)) and bool(re.search(_READS_STDIN[family], code))
+    return bool(re.search(_EVALUATES[family], _eval_calls_view(family, code))) and bool(re.search(_READS_STDIN[family], code))
+
+
+def _eval_calls_view(family: str, code: str) -> str:
+    """*code* with the eval words that cannot evaluate stdin renamed (final review N4, decision 76): a word inside
+    a string literal that interpolates nothing and names no stdin (``["eval"]``; ``dofile('/dev/stdin')`` stays),
+    another object's method (``df.eval(…)``,
+    ``re.compile(…)``; Python, JavaScript, PHP), Perl's block ``eval { … }``, and a call whose arguments are only
+    such literals (``eval("1+2")``, ``new Function("return 1")``). Ruby's methods (``binding.eval``) stay."""
+    reads_stdin = re.compile(_READS_STDIN[family])
+    view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
+        m.group(0)) else m.group(0)[0] * 2, code)
+    if method := _METHOD_EVAL_RE.get(family):
+        view = method.sub("._x", view)
+    if family == "perl":
+        view = re.sub(r"\beval(?=\s*\{)", "_x", view)
+    return _CONSTANT_CALL_RE.sub("_x()", view)
