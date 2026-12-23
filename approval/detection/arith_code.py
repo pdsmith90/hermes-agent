@@ -339,8 +339,9 @@ def _test_close(text: str, k: int) -> int | None:
 
 def _around_commands_plain(tokens: list[tuple[str, object]]) -> bool:
     """Whether each command of *tokens* is on the list: a keyword, an assignment of a lower-case name, a function of
-    a name the reading does not trust, or a listed command with its arguments in the forms it takes."""
-    expect = True  # at a command position
+    a name the reading does not trust (and a call of one defined before), or a listed command with its arguments in
+    the forms it takes."""
+    expect, defined = True, set()  # at a command position; the functions defined so far, whose bodies passed too
     for k, (kind, value) in enumerate(tokens):
         if kind == "op":
             expect = True
@@ -362,7 +363,8 @@ def _around_commands_plain(tokens: list[tuple[str, object]]) -> bool:
         elif [token for token in tokens[k + 1:k + 4] if token != ("op", "\n")][:2] == [("op", "("), ("op", ")")]:
             if not _LOWER_NAME_RE.fullmatch(value) or value in _TRUSTED:  # a variant breaks the line in `f()`
                 return False
-        elif not _command_plain(value, _arguments(tokens, k + 1)):
+            defined.add(value)
+        elif value not in defined and not _command_plain(value, _arguments(tokens, k + 1)):
             return False
         else:
             expect = False
