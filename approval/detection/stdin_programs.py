@@ -97,18 +97,23 @@ _READS_STDIN = {
     "expect": r"\bstdin\b|/dev/stdin",
 }
 
-# What _eval_calls_view renames: a one-line string literal (a quote it holds escaped), one whose text may interpolate
-# (`"#{STDIN.read}"`, `"$x"`, `f"{x}"`, Tcl's `[…]`), a method of another object (the receivers that are the global
-# scope stay: `builtins.exec`, `globalThis.eval`), and a call whose arguments are only empty literals.
-_INERT_LITERAL_RE = re.compile(r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""")
+# What _eval_calls_view renames. A one-line string literal (a quote it holds escaped) is inert when it interpolates
+# nothing (`"#{STDIN.read}"`, `"$x"`, `f"{x}"`, Tcl's `[…]`), names no stdin and holds no eval call.
+_LITERAL = r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
+_INERT_LITERAL_RE = re.compile(_LITERAL)
 _INTERPOLATES_RE = re.compile(r"[$@{\[`]")
-_JS_METHOD_EVAL_RE = re.compile(r"(?<!globalThis)(?<!window)(?<!global)(?<!self)\.(?:eval)\b")
-_METHOD_EVAL_RE = {
-    "python": re.compile(r"(?<!\bbuiltins)(?<!__builtins__)\.(?:eval|exec|compile)\b"),
-    "node": _JS_METHOD_EVAL_RE, "bun": _JS_METHOD_EVAL_RE, "deno": _JS_METHOD_EVAL_RE,
-    "php": re.compile(r"(?:->|::)(?:eval|assert)\b"),
-}
-_CONSTANT_CALL_RE = re.compile(r"""\b\w+\s*\(\s*(?:""|'')\s*(?:,\s*(?:""|'')\s*)*\)""")
+# A call of an eval word (a method too: `df.eval("a+b")`) whose arguments are only literals. The quote after `(` opens
+# a real string in every family, so the match needs no lexer; the eval name is the only eval word it can remove.
+_CONSTANT_CALL_RE = re.compile(
+    r"\b(?:eval|exec|execfile|compile|Function|instance_eval|class_eval|module_eval|instance_exec|assert"
+    r"|create_function|include_string|load|loadstring|dofile|loadfile|evalq|parse|source|system2?|subst|uplevel)"
+    rf"\s*\(\s*((?:{_LITERAL})(?:\s*,\s*(?:{_LITERAL}))*)?\s*\)")
+# The families whose eval words given no argument evaluate nothing (Lua's `dofile()` reads stdin, Perl's `eval`
+# evaluates `$_`).
+_ZERO_ARGUMENT_FAMILIES = frozenset({"python", "node", "bun", "deno"})
+# Ruby: a one-word literal used as an index or a hash key (`…)["eval"]`, `{"eval" => 1}`); an array literal's
+# element stays (`send(["eval"][0], …)`).
+_KEY_LITERAL_RE = re.compile(r"""(?<=[\w)\]]\[)\s*(?:"\w+"|'\w+')(?=\s*\])|(?<=[{,])\s*(?:"\w+"|'\w+')(?=\s*=>)""")
 
 # Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
 # here from patterns.py with _bash_exec_payload (2026-12-21).
@@ -476,16 +481,28 @@ def _evaluates_stdin(family: str, values: list[str]) -> bool:
 
 
 def _eval_calls_view(family: str, code: str) -> str:
-    """*code* with the eval words that cannot evaluate stdin renamed (final review N4, decision 76): a word inside
-    a string literal that interpolates nothing and names no stdin (``["eval"]``; ``dofile('/dev/stdin')`` stays),
-    another object's method (``df.eval(…)``,
-    ``re.compile(…)``; Python, JavaScript, PHP), Perl's block ``eval { … }``, and a call whose arguments are only
-    such literals (``eval("1+2")``, ``new Function("return 1")``). Ruby's methods (``binding.eval``) stay."""
-    reads_stdin = re.compile(_READS_STDIN[family])
-    view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
-        m.group(0)) else m.group(0)[0] * 2, code)
-    if method := _METHOD_EVAL_RE.get(family):
-        view = method.sub("._x", view)
-    if family == "perl":
+    """*code* with the eval words that cannot evaluate stdin renamed (final review N4, decision 76): a call whose
+    arguments are only inert literals (``eval("1+2")``, ``df.eval("a+b")``, ``new Function("return 1")``) or, in
+    Python and JavaScript, none (``m.eval()``); Perl's block ``eval { … }``; Ruby's one-word index or hash key
+    (``["eval"]``). Any other receiver keeps its eval (``b.exec(…)``, ``(globalThis).eval(…)``: fix round 1 DMF1).
+    Only Python has every other literal blanked: there each quote pair is a string, while a comment, a regex or a
+    char literal of the other families holds quotes that pair with a later one across code (DMF2)."""
+    reads_stdin, evaluates = re.compile(_READS_STDIN[family]), re.compile(_EVALUATES[family])
+
+    def inert(literal: str) -> bool:
+        return not (_INTERPOLATES_RE.search(literal) or reads_stdin.search(literal) or evaluates.search(literal))
+
+    def constant(match: re.Match) -> str:
+        if match.group(1) is None:
+            return "_x()" if family in _ZERO_ARGUMENT_FAMILIES else match.group(0)
+        return "_x()" if all(map(inert, _INERT_LITERAL_RE.findall(match.group(1)))) else match.group(0)
+
+    view = code
+    if family == "python":
+        view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
+            m.group(0)) else m.group(0)[0] * 2, view)
+    elif family == "ruby":
+        view = _KEY_LITERAL_RE.sub('""', view)
+    elif family == "perl":
         view = re.sub(r"\beval(?=\s*\{)", "_x", view)
-    return _CONSTANT_CALL_RE.sub("_x()", view)
+    return _CONSTANT_CALL_RE.sub(constant, view)
