@@ -20,9 +20,10 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.env_split import _env_split_payload, _split_env_string
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
-    _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
-    _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
-    _read_shell_word, _shell_command_segment, _shell_segment_tokens,
+    _ARGV_CARRIERS, _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _PIPE_INTERPRETERS_RE, _SHELL_NAMES, _carrier_words,
+    _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
+    _iter_shell_command_word_spans, _normalize_command_for_detection, _read_shell_word, _shell_command_segment,
+    _shell_segment_tokens,
 )
 from approval.detection.wrappers import (
     _long_option, _option_kind, _short_bundle, _skip_redirects, _wrapper_prefix_end, hardline_detection_variants,
@@ -43,6 +44,14 @@ _SUDO_STDIN_FALLBACK_RE = re.compile(r"\bsudo(?:edit)?\b[^;&|\n]*?\s['\"]*-(?:[A
 # `python3 -c 'os.system(…)'`). Case-sensitive (`sudo -s` is a shell), and a `$(` or backtick is not a
 # start here (`echo '$(sudo -S x)'` is quoted text; a real substitution is read by the walk).
 _SUDO_STDIN_BACKSTOP_RE = re.compile(r"(?:^|[;&|\n])\s*sudo\s+(?:-S|--stdin)\b")
+# Carriers nest (`ssh a "ssh b '…'"`); past this depth, text that still names sudo with an S flag fails closed.
+_MAX_CARRIED_DEPTH = 4
+_INTERPRETER_RE = re.compile(_PIPE_INTERPRETERS_RE)
+# A shell string handed to a call that runs it through a shell (Python os.system / os.popen / subprocess with
+# shell=True, Perl and Ruby system / exec, PHP shell_exec / passthru, Node child_process).
+_CALL_STRING_RE = re.compile(
+    r"""\b(?:system|popen[234]?|exec|shell_exec|passthru|execSync|spawnSync|spawn|getoutput|getstatusoutput"""
+    r"""|check_output|check_call|call|run|Popen)\s*\(\s*[rbuRBU]{0,2}(["'`])(.*?)(?<!\\)\1""", re.DOTALL)
 
 
 def _sudo_requests_stdin(segment: str) -> bool:
@@ -134,11 +143,66 @@ def _wrapper_chain_sudo_starts(variant: str):
                 yield offset
 
 
+def _program_name(word: str) -> str:
+    return re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower().removesuffix(".exe")
+
+
+def _stdin_fed(text: str, start: int) -> bool:
+    """Whether the command at *start* of a carried command *text* may get a password on its stdin from that
+    text: it follows a separator there (pds's rule: a pipe into it, or an earlier command), or its own words
+    redirect its input (``<<< pw``, ``< file``, a heredoc)."""
+    if any(kind == "char" and quote is None and text[i] in ";&|\n"
+           for kind, i, _, quote in _scan_shell(text, 0, start, subst="uq", stop_unterminated=True, comments=True)):
+        return True
+    segment = _shell_command_segment(text, start)
+    return any(kind == "char" and quote is None and segment[i] == "<"
+               for kind, i, _, quote in _scan_shell(segment, subst="uq", comments=True))
+
+
+def _carried_texts(text: str):
+    """The commands the carriers in *text* run elsewhere or as code: ssh's remote command, su/runuser -c, the
+    program of docker/kubectl exec, nsenter and the other argv carriers, a shell's -c string, eval's code, and the
+    shell string interpreter code hands to system(), popen(), exec() or subprocess."""
+    from approval.detection.stdin_programs import _bash_exec_payload, _eval_payload, carrier_splice
+
+    for start, _, word in _iter_shell_command_word_spans(text):
+        name = _program_name(word)
+        segment = _shell_command_segment(text, start)
+        if name in _SHELL_NAMES or name == "eval":
+            values = [value for _, _, value in _carrier_words(text, start, start + len(segment))[1:]]
+            payload = _eval_payload(values) if name == "eval" else _bash_exec_payload(values, name)[1]
+            if payload:
+                yield payload
+        elif name in _ARGV_CARRIERS or name in ("ssh", "su", "runuser"):
+            splice = carrier_splice(text, start, name)
+            if splice is not None:
+                # An argv carrier's replacement only drops the carrier: its program is the text after it.
+                yield re.sub(r"^ :?\n", "", splice[2]) or _shell_command_segment(text, splice[1])
+        elif _INTERPRETER_RE.fullmatch(name) and "sudo" in segment:
+            for token in (_shell_segment_tokens(segment, 0) or ())[1:]:
+                yield from (match.group(2) for match in _CALL_STRING_RE.finditer(token) if "sudo" in match.group(2))
+
+
+def _carried_requests_stdin(text: str, depth: int) -> bool:
+    """Whether the carried command *text* (or a command carried inside it) runs a sudo that reads its stdin where
+    *text* feeds that stdin. A sudo the carried command does not feed reads the carrier's own stdin (the ssh
+    session's, the container's), which the upstream fix leaves alone (``ssh host sudo -S whoami``)."""
+    if depth > _MAX_CARRIED_DEPTH:
+        dequoted = re.sub(r"[\\'\"]", "", text)
+        return "sudo" in dequoted.lower() and _STDIN_FLAG_HINT_RE.search(dequoted) is not None
+    starts = [start for start, _, word in _iter_shell_command_word_spans(text) if _program_name(word) in _SUDO_WORDS]
+    for start in (*starts, *_wrapper_chain_sudo_starts(text)):
+        if _sudo_requests_stdin(_shell_command_segment(text, start)) and _stdin_fed(text, start):
+            return True
+    return any(_may_request_sudo_stdin(carried) and _carried_requests_stdin(carried, depth + 1)
+               for carried in _carried_texts(text))
+
+
 def _scan(command: str) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     capped: list[str] = []
-    variants = itertools.chain((command,), hardline_detection_variants(command, capped=capped))
+    variants = list(dict.fromkeys(itertools.chain((command,), hardline_detection_variants(command, capped=capped))))
     for variant in itertools.chain.from_iterable(dict.fromkeys((v, _case_bodies_marked(v))) for v in variants):
         for start, _, word in _iter_shell_command_word_spans(variant):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
@@ -149,6 +213,12 @@ def _scan(command: str) -> tuple:
         for start in _wrapper_chain_sudo_starts(variant):
             if _sudo_requests_stdin(_shell_command_segment(variant, start)):
                 return (True, SUDO_STDIN_DESCRIPTION)
+    # Final review S4: a carried command reads by the same option grammar as a local one (bundles, -u USER -S,
+    # paths, `command`, groups, quotes), not only the backstop's literal spelling.
+    for variant in variants:
+        if any(_may_request_sudo_stdin(carried) and _carried_requests_stdin(carried, 1)
+               for carried in _carried_texts(variant)):
+            return (True, SUDO_STDIN_DESCRIPTION)
     if _SUDO_STDIN_BACKSTOP_RE.search(_normalize_command_for_detection(command)):
         return (True, SUDO_STDIN_DESCRIPTION)
     # eval code nested past the carrier depth was not inspected: fail closed like the hardline floor.
