@@ -37,16 +37,19 @@ def arithmetic_fetch(text: str) -> int | None:
     if not _FETCH_OPEN_RE.search(text) or not _MAY_EVALUATE_RE.search(text):
         return None
     spans = arithmetic_spans(text)
-    # A program the reading trusts may be redefined first (`curl() { …; }`, `hash -p /bin/sh wc`), and a relative
-    # output path follows a `cd` (fix round 2, FDMF6 (a), (d)). Its name is read in the case the command spells it
-    # too (`WC -l`, `CURL`: other programs; fix round 3, FD2L1).
-    dequoted, cased = text.translate(_DEQUOTE), original_case(text)
-    trusted = cased is not None and not _SHADOWS_RE.search(dequoted)
-    relative = not _CHANGES_DIRECTORY_RE.search(dequoted)
-    return next((fetch for fetch, end in _fetch_starts(text, 0, len(text))
-                 if any(opened <= fetch < closed for opened, closed in spans)
-                 and not (trusted and text.startswith("$(", fetch)
-                          and all(numeric_output(t[fetch + 2:end - 1], relative) for t in (text, cased)))), None)
+    fetches = [(fetch, end) for fetch, end in _fetch_starts(text, 0, len(text))
+               if any(opened <= fetch < closed for opened, closed in spans)]
+    if not fetches:
+        return None
+    # A relative output path follows a `cd` (fix round 2, FDMF6 (a)). A program's name is read in the case the
+    # command spells it too (`WC -l`, `CURL`: other programs; fix round 3, FD2L1).
+    cased, relative = original_case(text), not _CHANGES_DIRECTORY_RE.search(text.translate(_DEQUOTE))
+    for fetch, end in fetches:
+        if cased is None or not text.startswith("$(", fetch) or not all(
+                numeric_output(t[fetch + 2:end - 1], relative) for t in (text, cased)):
+            return fetch
+    # Each prints numbers only if nothing around it changes what it runs (fix round 3, FD2MF1).
+    return None if plain_around(cased, fetches) else fetches[0][0]
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:
@@ -101,12 +104,7 @@ _SHORT_TO_LONG = {"o": "--output", "w": "--write-out"}
 # dash, no part a digit or a device directory's name.
 _OUTPUT_PART_RE = re.compile(r"[\w+,][\w.+,-]*")
 _DEVICE_PARTS = frozenset({"dev", "proc", "fd", "self", "thread-self", "stdin", "stdout", "stderr", "tty", "pts"})
-# The programs the numeric reading trusts, redefined in the same command (FDMF6 (d)), and a change of directory.
-# The floor reads a lower-cased variant, so `PATH=` is matched in any case.
-_TRUSTED = r"(?:curl|wget|wc|grep|egrep|fgrep|jq|head|tail|uniq|cut|tr|column|cat)"
-_SHADOWS_RE = re.compile(
-    rf"(?<![\w./-])(?:alias|hash|enable)(?![\w./-])|(?<![\w./-])(?i:PATH)\+?=|(?<![\w./-]){_TRUSTED}\s*\(\s*\)"
-    rf"|(?<![\w./-])function\s+{_TRUSTED}(?![\w./-])")
+# A change of directory, after which a relative output path names another file (FDMF6 (a)).
 _CHANGES_DIRECTORY_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 
 
@@ -231,6 +229,200 @@ def _numeric_curl(segment: str, relative: bool) -> bool:
     return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
             and all(_plain_output(out, relative) for out in outputs)
             and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
+
+
+# What may stand around a numeric fetch (fix round 3, FD2MF1). Bash changes what `wc` or `curl` runs in more ways
+# than a list of them can hold (`BASH_CMDS[wc]=…`, `for PATH in`, `read PATH`, `printf -v PATH`, a nameref,
+# `mapfile`, `getopts`, `${PATH:=…}`, a sourced file, a built `eval`), so the reading lists what may appear instead:
+# the test and arithmetic commands, the control words, builtins that set nothing, assignments and declarations of
+# lower-case names (bash's own variables are upper case: PATH, BASH_CMDS, BASH_ALIASES, CDPATH, BASH_ENV, IFS), a
+# function the reading does not trust by name, and no redirection but to /dev/null or a descriptor. Any other command,
+# substitution, heredoc or expansion that is more than a read (`${PATH:=…}`, `$'…'`) keeps the fetch arithmetic.
+_AROUND_COMMANDS = frozenset({"echo", "printf", "sleep", "true", "false", "exit", "return", "break", "continue", "cd",
+                              "[", "test", "for", "let"} | {"declare", "local", "typeset"})
+_AROUND_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "!", "{", "}"})
+_TRUSTED = frozenset({"curl", "wget", "wc", "grep", "egrep", "fgrep", "jq", "head", "tail", "uniq", "cut", "tr",
+                      "column", "cat"})
+_LOWER_NAME_RE = re.compile(r"[a-z_][a-z0-9_]*")
+_AROUND_ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[[^\]]*\])?\+?=(.*)", re.DOTALL)
+_READ_EXPANSION_RE = re.compile(r"\$(?:[A-Za-z_]\w*|\{#?[A-Za-z_]\w*\}|[0-9?#@*$!-])")
+_AROUND_REDIRECTION_RE = re.compile(r"\d*(?:>>|>&|<&|>\||<>|<<|>|<)|&>>?")
+_BLANKS_RE = re.compile(r"[ \t\n]*")
+# A name an arithmetic or test text may assign (`(( PATH = 5 ))`, `[[ 1 -eq PATH=5 ]]`, `let BASH_CMDS[wc]=1`): bash
+# removes the quotes first, so after quote removal and the test operators (`-eq`) every bare name is lower case.
+_TEST_OPERATOR_RE = re.compile(r"(?<![\w-])-[a-z]+\b")
+_BARE_NAME_RE = re.compile(r"(?<![\w${#])[A-Za-z_]\w*")
+
+
+def plain_around(text: str, fetches: list[tuple[int, int]]) -> bool:
+    """Whether every command of *text* outside the numeric fetch substitutions *fetches* (``(start, end)``) is one the
+    list above takes, in the forms it takes: nothing there can change what the fetches run."""
+    parts, cursor = [], 0
+    for start, end in fetches:
+        parts += [text[cursor:start], "0" * (end - start)]
+        cursor = end
+    rest = "".join(parts) + text[cursor:]
+    tokens = _around_tokens(rest) if _expansions_read_only(rest) else None
+    return tokens is not None and _around_commands_plain(tokens)
+
+
+def _expansions_read_only(text: str) -> bool:
+    """Whether every expansion of *text* outside single quotes reads a variable (``$x``, ``${x}``, ``$?``) and no
+    more: no substitution (``$(…)``, a backtick, ``$[…]``), no ``${x:=…}``, no ``$'…'``."""
+    quote, k = None, 0
+    while k < len(text):
+        char = text[k]
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif char == "\\":
+            k += 1
+        elif char == "`" or (char == "$" and not _READ_EXPANSION_RE.match(text, k)):
+            return False
+        elif char in "'\"" and quote in (None, char):
+            quote = None if quote else char
+        k += 1
+    return quote is None
+
+
+def _around_tokens(text: str) -> list[tuple[str, object]] | None:
+    """*text* as ``("word", RAW)``, ``("op", OPERATOR)`` (``;`` ``&&`` ``|`` ``(`` a newline …), ``("redir",
+    (OPERATOR, TARGET))`` and ``("test", TEXT)`` for a ``[[ … ]]`` or ``(( … ))``; None for what this reading does
+    not take: a heredoc, a here-string, a process substitution, a ``case`` terminator, an unclosed quote."""
+    tokens, k = [], 0
+    while k < len(text):
+        char = text[k]
+        if char in " \t" or text.startswith("\\\n", k):
+            k += 1 + (char == "\\")
+        elif char == "#" and (k == 0 or text[k - 1] in " \t\n;&|()"):
+            k = len(text) if text.find("\n", k) < 0 else text.find("\n", k)
+        elif text.startswith("((", k):
+            close = _closing(text, k + 2, "(", ")")
+            if not text.startswith("))", close):
+                return None
+            tokens.append(("test", text[k + 2:close]))
+            k = close + 2
+        elif redirect := _AROUND_REDIRECTION_RE.match(text, k):
+            target = _BLANKS_RE.match(text, redirect.end()).end()  # a detection variant breaks the line after `>&`
+            end = _around_word_end(text, target)
+            if "<<" in redirect.group() or text.startswith("(", redirect.end()) or end is None:
+                return None
+            tokens.append(("redir", (redirect.group(), text[target:end])))
+            k = end
+        elif char in ";&|()\n":
+            operator = text[k:k + 2] if text[k:k + 2] in (";;", ";&", "&&", "||", "|&") else char
+            if operator in (";;", ";&"):
+                return None
+            tokens.append(("op", operator))
+            k += len(operator)
+        elif (end := _around_word_end(text, k)) is None or (text[k:end] == "[[" and _test_close(text, end) is None):
+            return None
+        elif text[k:end] == "[[":
+            close = _test_close(text, end)
+            tokens.append(("test", text[end:close]))
+            k = close + 2
+        else:
+            tokens.append(("word", text[k:end]))
+            k = end
+    return tokens
+
+
+def _around_word_end(text: str, k: int) -> int | None:
+    """Where the word at *k* ends (an unquoted blank or operator), or None when a quote is left open."""
+    quote = None
+    while k < len(text):
+        char = text[k]
+        if quote is not None:
+            k += char == "\\" and quote == '"'
+            quote = None if char == quote else quote
+        elif char == "\\":
+            k += 1
+        elif char in "'\"":
+            quote = char
+        elif char in " \t\n;&|()<>":
+            break
+        k += 1
+    return None if quote is not None else min(k, len(text))
+
+
+def _test_close(text: str, k: int) -> int | None:
+    """Where the ``]]`` that closes a ``[[`` before *k* starts, or None."""
+    while k < len(text):
+        k = _skip_blanks(text, k)
+        if k < len(text) and text[k] in "\n;&|()<>!":
+            k += 1
+            continue
+        end = _around_word_end(text, k)
+        if end is None or end == k:
+            return None
+        if text[k:end] == "]]":
+            return k
+        k = end
+    return None
+
+
+def _around_commands_plain(tokens: list[tuple[str, object]]) -> bool:
+    """Whether each command of *tokens* is on the list: a keyword, an assignment of a lower-case name, a function of
+    a name the reading does not trust, or a listed command with its arguments in the forms it takes."""
+    expect = True  # at a command position
+    for k, (kind, value) in enumerate(tokens):
+        if kind == "op":
+            expect = True
+        elif kind == "redir":
+            operator, target = value
+            if not (re.fullmatch(r"\d+|-", target) if operator.lstrip("0123456789") in (">&", "<&")
+                    else target == "/dev/null"):
+                return False
+        elif kind == "test":
+            if not _names_lower(value):
+                return False
+            expect = False
+        elif not expect or value in _AROUND_KEYWORDS:
+            continue
+        elif assignment := _AROUND_ASSIGNMENT_RE.fullmatch(value):
+            name, subscript, assigned = assignment.groups()
+            if not (_LOWER_NAME_RE.fullmatch(name) and _names_lower(f"{subscript or ''} {assigned}")):
+                return False
+        elif [token for token in tokens[k + 1:k + 4] if token != ("op", "\n")][:2] == [("op", "("), ("op", ")")]:
+            if not _LOWER_NAME_RE.fullmatch(value) or value in _TRUSTED:  # a variant breaks the line in `f()`
+                return False
+        elif not _command_plain(value, _arguments(tokens, k + 1)):
+            return False
+        else:
+            expect = False
+    return True
+
+
+def _arguments(tokens: list[tuple[str, object]], k: int) -> list[str]:
+    """The words of the command whose arguments start at ``tokens[k]``, up to its operator."""
+    words = []
+    while k < len(tokens) and tokens[k][0] != "op":
+        words += [tokens[k][1]] if tokens[k][0] == "word" else []
+        k += 1
+    return words
+
+
+def _command_plain(name: str, args: list[str]) -> bool:
+    """Whether the listed command *name* takes *args* in a form that sets nothing: ``for`` a lower-case name,
+    ``let`` lower-case names, a declaration only ``-i`` and lower-case names, ``printf`` no option (a word that
+    starts with a dash after quote removal, or an expansion that may be one)."""
+    if name not in _AROUND_COMMANDS:
+        return False
+    if name == "for":
+        return not args or bool(_LOWER_NAME_RE.fullmatch(args[0]))
+    if name == "let":
+        return all("$" not in arg and _names_lower(arg) for arg in args)
+    if name in ("declare", "local", "typeset"):
+        return all(arg == "-i" or (re.fullmatch(r"[a-z_][a-z0-9_]*(?:=.*)?", arg, re.DOTALL) and "$" not in arg
+                                   and _names_lower(arg.partition("=")[2])) for arg in args)
+    if name == "printf":
+        return not args or ("$" not in args[0] and not args[0].translate(_DEQUOTE).startswith("-"))
+    return True
+
+
+def _names_lower(text: str) -> bool:
+    """Whether every bare name of the arithmetic or test *text* is lower case, after quote removal."""
+    bare = _TEST_OPERATOR_RE.sub(" ", text.translate(_DEQUOTE))
+    return all(name == name.lower() for name in _BARE_NAME_RE.findall(bare))
 
 
 # The files a fetch writes (fix round 2, FDMF5): curl's and wget's options this reading knows, the ones that write
