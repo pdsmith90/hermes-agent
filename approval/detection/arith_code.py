@@ -15,6 +15,7 @@ Detection-only; a reading this module cannot finish counts as arithmetic (fail c
 
 import functools
 import re
+import shlex
 
 from approval.detection.parser_budget import _scan_shell
 
@@ -29,12 +30,14 @@ _SUBSCRIPT_REF_RE = re.compile(r"\$\{[#!]?([A-Za-z_]\w*)\[")
 
 
 def arithmetic_fetch(text: str) -> int | None:
-    """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None."""
+    """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None. A
+    fetch that can print only numbers is data there (fix round 1 DMF5: the HTTP status check)."""
     if not _FETCH_OPEN_RE.search(text) or not _MAY_EVALUATE_RE.search(text):
         return None
     spans = arithmetic_spans(text)
-    return next((fetch for fetch in _fetch_starts(text, 0, len(text))
-                 if any(opened <= fetch < closed for opened, closed in spans)), None)
+    return next((fetch for fetch, end in _fetch_starts(text, 0, len(text))
+                 if any(opened <= fetch < closed for opened, closed in spans)
+                 and not (text.startswith("$(", fetch) and numeric_output(text[fetch + 2:end - 1]))), None)
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:
@@ -51,15 +54,150 @@ def _code_spans(code: str) -> tuple:
     return tuple(arithmetic_spans(code) + _assignment_values(code))
 
 
-def _fetch_starts(text: str, start: int, end: int) -> list[int]:
-    """Offsets of the fetch substitutions in ``text[start:end]`` the shell runs (none in single quotes), nested too."""
+def _fetch_starts(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """``(start, end)`` of the fetch substitutions in ``text[start:end]`` the shell runs (none in single quotes),
+    nested too."""
     found = []
     for kind, i, j, _quote in _scan_shell(text, start, end, subst="uq", comments=True):
         if kind == "subst":
             if _FETCH_OPEN_RE.match(text, i):
-                found.append(i)
+                found.append((i, j))
             found += _fetch_starts(text, i + (1 if text[i] == "`" else 2), j - 1)
     return found
+
+
+# What a fetch prints when its stdout can only be numbers (curl 8.24 `man curl`; the group (d) review's DMF5 list):
+# the last command of a pipeline counts, or curl itself writes the body to a file (`-o`) and prints only `-w`.
+_NUMERIC_WRITE_OUT_RE = re.compile(
+    r"(?:%\{(?:http_code|response_code|http_connect|http_version|num_\w+|size_\w+|speed_\w+|time_\w+|exitcode"
+    r"|ssl_verify_result|proxy_ssl_verify_result|proxy_used|local_port|remote_port|urlnum|conn_id|xfer_id"
+    r"|tls_earlydata)\}|[0-9 .\t]|\\?[ntr])+")  # a detection variant drops the backslash of `\n`
+# curl's options this reading knows; any other one (`-D -`, `--trace -`, `--stderr`, `-K`, `--next`, `-O` …) makes
+# the output unknown. Short options that take a value (`curl --help all`), then the no-value ones.
+_CURL_SHORT_VALUE = frozenset("EKCbcdDFPHmoxUQreXYytzTuAw") - frozenset("KD")
+_CURL_SHORT_FLAG = frozenset("sSfLkIiv46gqN#")
+_CURL_LONG_VALUE = frozenset({
+    "--output", "--write-out", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "--retry-max-time",
+    "--header", "--user-agent", "--user", "--request", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+    "--referer", "--cookie", "--cookie-jar", "--proxy", "--cacert", "--cert", "--key", "--resolve", "--interface",
+    "--limit-rate", "--max-redirs", "--url", "--form", "--unix-socket", "--oauth2-bearer", "--range", "--connect-to",
+    "--noproxy", "--speed-limit", "--speed-time"})
+_CURL_LONG_FLAG = frozenset({
+    "--silent", "--show-error", "--fail", "--fail-with-body", "--location", "--insecure", "--head", "--include",
+    "--compressed", "--globoff", "--http1.1", "--http2", "--ipv4", "--ipv6", "--no-progress-meter", "--verbose",
+    "--get", "--retry-connrefused", "--retry-all-errors"})
+_SHORT_TO_LONG = {"o": "--output", "w": "--write-out"}
+
+
+def numeric_output(body: str) -> bool:
+    """Whether the command substitution body *body* prints only numbers: one pipeline ending in ``wc -l``, ``wc -c``,
+    ``grep -c PAT`` or ``jq length``, or one ``curl`` of one URL that writes the body to a file (``-o``, not ``-``,
+    ``/dev/`` but ``/dev/null`` or ``/proc/``) and prints a literal ``-w`` of numeric variables only."""
+    segments = _pipeline_segments(body)
+    if segments is None:
+        return False
+    if len(segments) > 1:
+        last, _dollar = segments[-1]
+        return "<" not in last and ">" not in last and _numeric_filter(last)
+    segment, dollar = segments[0]
+    return not dollar and "<" not in segment and ">" not in segment and _numeric_curl(segment)
+
+
+def _pipeline_segments(body: str) -> list[tuple[str, bool]] | None:
+    """The ``|``-separated commands of *body* with whether each holds an unquoted ``$``, or None when *body* is no
+    single pipeline (a list, a background job, a line break, a nested substitution or group)."""
+    segments, start, quote, dollar, k = [], 0, None, False, 0
+    while k < len(body):
+        char = body[k]
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif quote == '"':
+            if char == "`" or body.startswith("$(", k):
+                return None
+            k += char == "\\"  # `"%{http_code}\n"`: the escaped character stays in the word
+            quote = None if char == '"' else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "&" and (body[k - 1:k] in ("<", ">") or body.startswith(">", k + 1)):
+            pass  # a redirection: `2>&1`, `&>`
+        elif char == "\n" and (not body[start:k].strip() or body[start:k].rstrip(" \t").endswith((">&", "<&"))):
+            pass  # a command's start, after `$(` or `|` (bash goes on there), or `2>&` (a detection variant's break)
+        elif char in ";&\n`()\\{}":
+            return None
+        elif char == "|":
+            if body.startswith("|", k + 1):
+                return None  # `curl … || true | wc -l` prints the body when curl succeeds
+            segments.append((body[start:k], dollar))
+            start, dollar = k + 1, False
+        elif char == "$":
+            dollar = True
+        k += 1
+    if quote is not None:
+        return None
+    segments.append((body[start:], dollar))
+    return segments
+
+
+def _split(segment: str) -> list[str] | None:
+    try:
+        return shlex.split(segment)
+    except ValueError:
+        return None
+
+
+def _numeric_filter(segment: str) -> bool:
+    words = _split(segment)
+    if not words:
+        return False
+    if words[0] == "wc":
+        return words[1:] in (["-l"], ["-c"])
+    if words[0] == "jq":
+        return words[-1] == "length" and all(word in ("-r", "-c", "-M") for word in words[1:-1])
+    if words[0] == "grep":
+        options, operands = [w for w in words[1:] if w.startswith("-")], [w for w in words[1:] if not w.startswith("-")]
+        return len(operands) == 1 and any("c" in option for option in options) and all(
+            re.fullmatch(r"-[civwxFE]+", option) for option in options)
+    return False
+
+
+def _numeric_curl(segment: str) -> bool:
+    # The pattern pass lowercases a word unless it starts with a dash: a quoted `"-D"` would read as `-d`.
+    words = _split(segment)
+    if not words or words[0] != "curl" or "'-" in segment or '"-' in segment:
+        return False
+    values: dict[str, list[str]] = {"--output": [], "--write-out": [], "--url": []}
+    k = 1
+    while k < len(words):
+        word = words[k]
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in _CURL_LONG_VALUE:
+                if not eq:
+                    if k + 1 >= len(words):
+                        return False
+                    k, value = k + 1, words[k + 1]
+                values.setdefault(name, []).append(value)
+            elif name not in _CURL_LONG_FLAG or eq:
+                return False
+        elif word.startswith("-") and len(word) > 1:
+            for n, letter in enumerate(word[1:], 2):
+                if letter in _CURL_SHORT_VALUE:
+                    value = word[n:]
+                    if not value:
+                        if k + 1 >= len(words):
+                            return False
+                        k, value = k + 1, words[k + 1]
+                    values.setdefault(_SHORT_TO_LONG.get(letter, "-" + letter), []).append(value)
+                    break
+                if letter not in _CURL_SHORT_FLAG:
+                    return False
+        else:
+            values["--url"].append(word)
+        k += 1
+    urls, outputs, formats = values["--url"], values["--output"], values["--write-out"]
+    return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
+            and all(out == "/dev/null" or (out != "-" and not out.startswith(("/dev/", "/proc/"))) for out in outputs)
+            and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
 
 
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
