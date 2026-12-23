@@ -35,6 +35,7 @@ from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRI
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
+from approval.detection.variant_case import _lower_preserving_flags  # re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
     AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command)
@@ -1165,15 +1166,6 @@ def _normalize_command_for_detection(command: str) -> str:
     # Collapse $IFS / ${IFS...} (incl. `${IFS:0:1}`) to a space: IFS defaults to whitespace, so `rm${IFS}-rf${IFS}/`
     # runs as `rm -rf /`, and every pattern — incl. the hardline floor — anchors on literal \s between tokens.
     return re.sub(r'\$\{IFS\b[^}]*\}|\$IFS\b', ' ', command)
-
-
-def _lower_preserving_flags(command: str) -> str:
-    """Lowercase a detection variant for the pattern pass while keeping dash-prefixed tokens
-    byte-for-byte, so case-dependent flags keep their distinction. All dangerous patterns are
-    compiled case-insensitively, so preserved flag case is invisible to them except where a
-    pattern explicitly scopes a case-sensitive group. Non-flag tokens (command words, quoted
-    prose, paths) are lowercased exactly as before; separators and whitespace are untouched."""
-    return ''.join(t if t.startswith('-') else t.lower() for t in re.split(r'(\s+)', command))
 
 
 _PARAM_REPLACEMENT_RE = re.compile(r"\$\{[^}/\s]+/[^}/]*/(?P<replacement>[^}]*)\}")
