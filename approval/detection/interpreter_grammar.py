@@ -803,10 +803,19 @@ def awk_runs_command(args: list[str], texts: tuple[str, str] | None = None) -> b
 
 
 def _written_awk_argvs(args: list[str], variant: str, source: str) -> list | None:
+    """The written argv decides alone only where normalizing its words gives *args* back, i.e. the variant
+    differs from it only by what the normalization drops (the backslashes of ``/\\/$/``). Elsewhere, as where bash
+    splits an unquoted ``$IFS`` that the written reading keeps inside a word, *args* are read too, so either
+    reading that runs a command counts (fix-4 review F4MF1)."""
+    from approval.detection.patterns import _normalize_command_for_detection
+
     read, written = _awk_argvs(variant, False), _awk_argvs(source, True)
     if read is None or written is None or len(read) != len(written):
         return None
-    return [argv for argv, seen in zip(written, read) if seen == args] or None
+    argvs = [argv for argv, seen in zip(written, read) if seen == args]
+    if any([_normalize_command_for_detection(word) for word in argv] != args for argv in argvs):
+        argvs.append(args)
+    return argvs or None
 
 
 @functools.lru_cache(maxsize=8)
