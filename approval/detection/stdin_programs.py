@@ -103,11 +103,31 @@ _LITERAL = r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
 _INERT_LITERAL_RE = re.compile(_LITERAL)
 _INTERPOLATES_RE = re.compile(r"[$@{\[`]")
 # A call of an eval word (a method too: `df.eval("a+b")`) whose arguments are only literals. The quote after `(` opens
-# a real string in every family, so the match needs no lexer; the eval name is the only eval word it can remove.
+# a real string in every family, so the match needs no lexer. Perl's `system` / `exec` and R's `system` run a program
+# that may read the pipe (`system("sh")`), so they are never constants (fix round 2).
 _CONSTANT_CALL_RE = re.compile(
-    r"\b(?:eval|exec|execfile|compile|Function|instance_eval|class_eval|module_eval|instance_exec|assert"
-    r"|create_function|include_string|load|loadstring|dofile|loadfile|evalq|parse|source|system2?|subst|uplevel)"
+    r"\b(eval|exec|execfile|compile|Function|instance_eval|class_eval|module_eval|instance_exec|assert"
+    r"|create_function|include_string|load|loadstring|dofile|loadfile|evalq|parse|source|subst|uplevel)"
     rf"\s*\(\s*((?:{_LITERAL})(?:\s*,\s*(?:{_LITERAL}))*)?\s*\)")
+_PROGRAM_WORDS = {"perl": frozenset({"exec"})}
+# The text of a constant whose value is plain data (fix round 2, FDMF1-FDMF2): no backslash (an escape spells any
+# name), no quote, `( [ . { $ @ %` or backtick (a call, an attribute, an index, a nested string, ruby's `%x<…>`), no
+# `/` (a path such as `/dev/fd/0`), and no word that names or reaches an eval function, a program runner or stdin.
+# Without them its value is a number, a string or one bare name, and every bare name that holds an eval function is
+# below, or is assigned in the code itself (`e = exec; eval("e")`).
+_PLAIN_CONSTANT_RE = re.compile(r"[\w \t+\-*<>=!&|^~,;:?#]*")
+_CONSTANT_WORD_RE = re.compile(r"\b[^\W\d]\w*")
+_REACHING_WORDS = frozenset((
+    "eval exec execfile compile Function instance_eval class_eval module_eval instance_exec class_exec module_exec "
+    "assert create_function include_string load loadstring dofile loadfile evalq parse source subst uplevel "
+    "system system2 spawn fork popen open require require_relative include include_once require_once autoload "
+    "do qx readpipe readline readlines gets input stdin STDIN ARGF DATA "
+    "getattr __import__ __builtins__ builtins globals vars locals breakpoint importlib "
+    "constructor this globalThis global window self module process Reflect Deno Bun "
+    "setTimeout setInterval setImmediate execScript runInThisContext runInNewContext runInContext "
+    "send public_send __send__ method public_method instance_method define_method binding Kernel Object "
+    "BasicObject const_get to_sym intern _G _ENV debug rawget getfenv setfenv package "
+    "passthru shell_exec proc_open call_user_func call_user_func_array").split())
 # The families whose eval words given no argument evaluate nothing (Lua's `dofile()` reads stdin, Perl's `eval`
 # evaluates `$_`).
 _ZERO_ARGUMENT_FAMILIES = frozenset({"python", "node", "bun", "deno"})
@@ -485,19 +505,32 @@ def _eval_calls_view(family: str, code: str) -> str:
     arguments are only inert literals (``eval("1+2")``, ``df.eval("a+b")``, ``new Function("return 1")``) or, in
     Python and JavaScript, none (``m.eval()``); Perl's block ``eval { … }``; Ruby's one-word index or hash key
     (``["eval"]``). Any other receiver keeps its eval (``b.exec(…)``, ``(globalThis).eval(…)``: fix round 1 DMF1).
-    Only Python has every other literal blanked: there each quote pair is a string, while a comment, a regex or a
-    char literal of the other families holds quotes that pair with a later one across code (DMF2)."""
+    A constant's literals are read on the original code and must be plain data (:data:`_PLAIN_CONSTANT_RE`, fix round
+    2): ``eval("exec")`` returns an eval function and ``exec("exec(d)")`` evaluates stdin itself.
+    Only Python has every other literal blanked, after that: there each quote pair is a string, while a comment, a
+    regex or a char literal of the other families holds quotes that pair with a later one across code (DMF2)."""
     reads_stdin, evaluates = re.compile(_READS_STDIN[family]), re.compile(_EVALUATES[family])
+    outside = None  # the code with its literals blanked: where an alias of an eval function is assigned
 
     def inert(literal: str) -> bool:
-        return not (_INTERPOLATES_RE.search(literal) or reads_stdin.search(literal) or evaluates.search(literal))
+        nonlocal outside
+        text = literal[1:-1]
+        if not _PLAIN_CONSTANT_RE.fullmatch(text) or reads_stdin.search(literal) or evaluates.search(literal):
+            return False
+        words = set(_CONSTANT_WORD_RE.findall(text))
+        if words & _REACHING_WORDS:
+            return False
+        outside = _INERT_LITERAL_RE.sub('""', code) if outside is None else outside
+        return not any(re.search(rf"(?<!\w){word}(?!\w)", outside) for word in words)
 
     def constant(match: re.Match) -> str:
-        if match.group(1) is None:
+        if match.group(1) in _PROGRAM_WORDS.get(family, ()):
+            return match.group(0)
+        if match.group(2) is None:
             return "_x()" if family in _ZERO_ARGUMENT_FAMILIES else match.group(0)
-        return "_x()" if all(map(inert, _INERT_LITERAL_RE.findall(match.group(1)))) else match.group(0)
+        return "_x()" if all(map(inert, _INERT_LITERAL_RE.findall(match.group(2)))) else match.group(0)
 
-    view = code
+    view = _CONSTANT_CALL_RE.sub(constant, code)
     if family == "python":
         view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
             m.group(0)) else m.group(0)[0] * 2, view)
@@ -505,4 +538,4 @@ def _eval_calls_view(family: str, code: str) -> str:
         view = _KEY_LITERAL_RE.sub('""', view)
     elif family == "perl":
         view = re.sub(r"\beval(?=\s*\{)", "_x", view)
-    return _CONSTANT_CALL_RE.sub(constant, view)
+    return view
