@@ -219,6 +219,7 @@ _ARITH_ROWS = [
     (f"[[ $(curl -s {_U} | grep -c *) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_U} | grep -c ?) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_U} | grep -c [a-z]) -gt 0 ]]", _BLOCK),
+    (f"x='ok *'; [[ $(curl -s {_U} | grep -c $x) -gt 0 ]]", _BLOCK),
     # FDMF6 (d): the program is redefined earlier in the command
     (f"curl() {{ command curl -s \"$5\"; }}; [[ $(curl -s -o /dev/null -w '%{{http_code}}' {_U}) -eq 200 ]] && echo up",
      _BLOCK),

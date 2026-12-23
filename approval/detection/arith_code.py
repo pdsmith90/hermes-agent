@@ -18,6 +18,7 @@ import re
 import shlex
 
 from approval.detection.parser_budget import _scan_shell
+from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -35,9 +36,15 @@ def arithmetic_fetch(text: str) -> int | None:
     if not _FETCH_OPEN_RE.search(text) or not _MAY_EVALUATE_RE.search(text):
         return None
     spans = arithmetic_spans(text)
+    # A program the reading trusts may be redefined first (`curl() { …; }`, `hash -p /bin/sh wc`), and a relative
+    # output path follows a `cd` (fix round 2, FDMF6 (a), (d)).
+    dequoted = text.translate(_DEQUOTE)
+    trusted = not _SHADOWS_RE.search(dequoted)
+    relative = not _CHANGES_DIRECTORY_RE.search(dequoted)
     return next((fetch for fetch, end in _fetch_starts(text, 0, len(text))
                  if any(opened <= fetch < closed for opened, closed in spans)
-                 and not (text.startswith("$(", fetch) and numeric_output(text[fetch + 2:end - 1]))), None)
+                 and not (trusted and text.startswith("$(", fetch)
+                          and numeric_output(text[fetch + 2:end - 1], relative))), None)
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:
@@ -87,20 +94,43 @@ _CURL_LONG_FLAG = frozenset({
     "--compressed", "--globoff", "--http1.1", "--http2", "--ipv4", "--ipv6", "--no-progress-meter", "--verbose",
     "--get", "--retry-connrefused", "--retry-all-errors"})
 _SHORT_TO_LONG = {"o": "--output", "w": "--write-out"}
+# A path part that names no device or descriptor (`-o //dev/stdout`, `-o /tmp/../dev/stdout`, `-o ../../dev/fd/1`;
+# fix round 2, FDMF6 (a)): no empty, `.` or `..` part, nothing hidden, no `-` (stdout) or other part opening with a
+# dash, no part a digit or a device directory's name.
+_OUTPUT_PART_RE = re.compile(r"[\w+,][\w.+,-]*")
+_DEVICE_PARTS = frozenset({"dev", "proc", "fd", "self", "thread-self", "stdin", "stdout", "stderr", "tty", "pts"})
+# The programs the numeric reading trusts, redefined in the same command (FDMF6 (d)), and a change of directory.
+_TRUSTED = r"(?:curl|wget|wc|grep|egrep|fgrep|jq|head|tail|uniq|cut|tr|column|cat)"
+_SHADOWS_RE = re.compile(
+    rf"(?<![\w./-])(?:alias|hash|enable)(?![\w./-])|(?<![\w./-])PATH\+?=|(?<![\w./-]){_TRUSTED}\s*\(\s*\)"
+    rf"|(?<![\w./-])function\s+{_TRUSTED}(?![\w./-])")
+_CHANGES_DIRECTORY_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 
 
-def numeric_output(body: str) -> bool:
-    """Whether the command substitution body *body* prints only numbers: one pipeline ending in ``wc -l``, ``wc -c``,
-    ``grep -c PAT`` or ``jq length``, or one ``curl`` of one URL that writes the body to a file (``-o``, not ``-``,
-    ``/dev/`` but ``/dev/null`` or ``/proc/``) and prints a literal ``-w`` of numeric variables only."""
+def numeric_output(body: str, relative: bool = True) -> bool:
+    """Whether the command substitution body *body* prints only numbers: one pipeline from the fetch through text
+    filters (:data:`shell_heredoc._PIPE_FILTER_RE`) to ``wc -l``, ``wc -c``, ``grep -c PAT`` (no glob) or ``jq
+    length``, or one ``curl`` of one URL that writes the body to a file (``-o /dev/null`` or a plain path, relative
+    only when *relative*) and prints a literal ``-w`` of numeric variables only."""
     segments = _pipeline_segments(body)
     if segments is None:
         return False
     if len(segments) > 1:
-        last, _dollar = segments[-1]
-        return "<" not in last and ">" not in last and _numeric_filter(last)
+        # An unquoted glob or variable in the counter's words may expand to file names (`grep -c *`, `grep -c $x`).
+        plain = all(not dollar and "<" not in stage and ">" not in stage for stage, dollar in segments[1:])
+        return plain and all(_PIPE_FILTER_RE.search(middle) for middle, _dollar in segments[1:-1]) and not any(
+            char in _mask_simple_quotes(segments[-1][0]) for char in "*?[") and _numeric_filter(segments[-1][0])
     segment, dollar = segments[0]
-    return not dollar and "<" not in segment and ">" not in segment and _numeric_curl(segment)
+    return not dollar and "<" not in segment and ">" not in segment and _numeric_curl(segment, relative)
+
+
+def _plain_output(path: str, relative: bool) -> bool:
+    if path == "/dev/null":
+        return True
+    absolute = path.startswith("/")
+    return (absolute or relative) and all(
+        _OUTPUT_PART_RE.fullmatch(part) and part not in _DEVICE_PARTS and not part.isdigit()
+        for part in (path[1:] if absolute else path).split("/"))
 
 
 def _pipeline_segments(body: str) -> list[tuple[str, bool]] | None:
@@ -160,7 +190,7 @@ def _numeric_filter(segment: str) -> bool:
     return False
 
 
-def _numeric_curl(segment: str) -> bool:
+def _numeric_curl(segment: str, relative: bool) -> bool:
     # The pattern pass lowercases a word unless it starts with a dash: a quoted `"-D"` would read as `-d`.
     words = _split(segment)
     if not words or words[0] != "curl" or "'-" in segment or '"-' in segment:
@@ -196,8 +226,7 @@ def _numeric_curl(segment: str) -> bool:
         k += 1
     urls, outputs, formats = values["--url"], values["--output"], values["--write-out"]
     return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
-            and all(out == "/dev/null" or (re.fullmatch(r"[\w./~+,-]+", out) and out != "-"
-                                           and not out.startswith(("/dev/", "/proc/"))) for out in outputs)
+            and all(_plain_output(out, relative) for out in outputs)
             and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
 
 
