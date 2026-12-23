@@ -543,14 +543,15 @@ class _Frame:
     list whose elements are arithmetic), ``sub`` (an indexed subscript in a list) or ``arith`` (``((…))``,
     ``$[…]``, ``[[…]]``: no list in it is data), with the current word of a list frame and its command's state."""
 
-    __slots__ = ("assoc", "depth", "integer", "kind", "mode", "opened", "opener", "plain", "redirect", "word")
+    __slots__ = ("assoc", "depth", "integer", "kind", "mode", "nameref", "opened", "opener", "plain", "redirect",
+                 "word")
 
     def __init__(self, kind: str, opened: int, opener: str = "", mode: str = "start", assoc: bool = False):
         self.kind, self.opened, self.opener, self.depth = kind, opened, opener, 1
         # mode: "start" (only assignments so far), "decl" (a declaration and its options), "time" (after `time`
         # and its options), "name" (after `function`), "other" (a command word); for an arith frame, whether it
         # is a command (`((`, `[[`) or part of a word (`$[`).
-        self.mode, self.integer, self.assoc = mode, False, assoc
+        self.mode, self.integer, self.assoc, self.nameref = mode, False, assoc, False
         self.word: int | None = None  # where the current word starts
         self.plain, self.redirect = True, False  # the word is unquoted plain text; it is a redirection's target
 
@@ -567,6 +568,7 @@ class _ListScan:
         self.spans: list[tuple[int, int]] = []
         self.integer_names: set[str] = set()  # names declared integer (`declare -i a; a=(…)`): arithmetic elements
         self.assoc_names: set[str] = set()  # names declared associative (`declare -A m; m=(…)`): string keys
+        self.namerefs: dict[str, str] = {}  # `declare -n r=a`: r -> a
         self.fetches: list[int] = []  # where each substitution that holds a fetch starts
         self._scan(0, None, False)
 
@@ -672,7 +674,7 @@ class _ListScan:
                 return
             frame.mode = "start"
             if word in _DECLARATIONS:
-                frame.mode, frame.integer, frame.assoc = "decl", False, False
+                frame.mode, frame.integer, frame.assoc, frame.nameref = "decl", False, False, False
             elif word in _POSITION_PREFIXES:
                 frame.mode = _POSITION_PREFIXES[word]
             elif word not in _COMMAND_START_WORDS and not _ASSIGNMENT_WORD_RE.match(word):
@@ -680,11 +682,16 @@ class _ListScan:
         elif frame.mode == "decl" and word[:1] in "-+" and word[1:].isalpha():
             frame.integer = frame.integer or "i" in word
             frame.assoc = frame.assoc or "A" in word
+            frame.nameref = frame.nameref or "n" in word
         elif frame.mode == "decl":  # a name the declaration gives its attributes (fix-2 review F2SF2)
-            name = word.split("=", 1)[0].rstrip("+")
+            # The name bash reads: quotes and escapes removed, a subscript dropped (`"a"`, `a[0]`; review F3SF3).
+            plain = word.translate(_QUOTING_CHARS)
+            name = re.split(r"[[=]", plain, maxsplit=1)[0].rstrip("+")
+            if frame.nameref and "=" in plain:  # `declare -n r=a`: an attribute given to r goes to a
+                self.namerefs[name] = plain.split("=", 1)[1].split("[", 1)[0]
             for attribute, names in ((frame.assoc, self.assoc_names), (frame.integer, self.integer_names)):
                 if attribute:
-                    names.add(name)
+                    names.update((name, self.namerefs.get(name, name)))
 
     def _data(self, frames: list, frame: _Frame, char: str | None, i: int) -> None:
         if char is None or char not in " \t\n()[":

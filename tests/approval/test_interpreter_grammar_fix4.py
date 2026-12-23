@@ -181,3 +181,29 @@ _REDIRECTED_COMPOUNDS = [
 @pytest.mark.parametrize(("command", "expected"), _REDIRECTED_COMPOUNDS)
 def test_a_redirected_compound_is_not_fed(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F3SF3: the integer name is the one bash gives the attribute to: quotes and escapes removed, a subscript dropped,
+# and a nameref's target.
+_INTEGER_NAMES_AS_READ = [
+    (f'declare -i "arr"; {_LIST}', _REMOTE),
+    (f"declare -i 'arr'; {_LIST}", _REMOTE),
+    (f"declare -i arr[0]; {_LIST}", _REMOTE),
+    (f'declare -i "arr"=0; {_LIST}', _REMOTE),
+    (f"declare -i arr[0]=1; {_LIST}", _REMOTE),
+    (f'typeset -i "arr"; {_LIST}', _REMOTE),
+    (f"local -i 'arr'; {_LIST}", _REMOTE),
+    (f"declare -n r=arr; declare -i r; {_LIST}", _REMOTE),
+    (f"declare -i arr; {_LIST}", _REMOTE),
+    (f"declare -i count=0; {_LIST}", _ALLOW),
+    (f"declare -i arr2=0; {_LIST}", _ALLOW),
+    (f"declare -i arrx; {_LIST}", _ALLOW),
+    (f"{_LIST}; declare -i arr", _ALLOW),
+    (f'declare -i "arr2"; {_LIST}', _ALLOW),
+    (f"declare -i arrx[0]; {_LIST}", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _INTEGER_NAMES_AS_READ)
+def test_an_integer_name_is_read_as_bash_reads_it(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
