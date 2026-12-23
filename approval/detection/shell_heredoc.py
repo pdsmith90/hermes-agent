@@ -429,15 +429,32 @@ def one_command_substitution(word: str) -> bool:
     """Whether *word* is one ``$(…)`` (or backtick) substitution whose body is a single simple command: no list, pipe,
     background job, line break or nested substitution (fix round 1 DMF4: ``$(curl … -o /tmp/a; sh /tmp/a)`` runs
     the file it fetched)."""
-    word = word[1:-1] if len(word) > 1 and word.startswith('"') and word.endswith('"') else word
-    if word.startswith("$(") and word.endswith(")"):
-        body = word[2:-1]
-    elif len(word) > 1 and word.startswith("`") and word.endswith("`"):
-        body = word[1:-1]
-    else:
+    body = substitution_body(word)
+    if body is None:
         return False
     masked = _mask_simple_quotes(body.lstrip())  # a detection variant breaks the line after `$(`
     return not any(marker in masked for marker in (";", "&", "|", "\n", "`", "$(", "<(", ">(", "(", ")"))
+
+
+def substitution_body(word: str) -> str | None:
+    """The body of the ``$(…)`` or backtick substitution *word* (double quotes around it too), or None."""
+    word = word[1:-1] if len(word) > 1 and word.startswith('"') and word.endswith('"') else word
+    if word.startswith("$(") and word.endswith(")"):
+        return word[2:-1]
+    if len(word) > 1 and word.startswith("`") and word.endswith("`"):
+        return word[1:-1]
+    return None
+
+
+def names_unreached(text: str, start: int, end: int, names: list[str]) -> bool:
+    """Whether nothing outside ``text[start:end]`` names one of the file *names* or may reach a file without naming
+    it (a glob, a variable, braces, a walker such as ``xargs`` or ``source``): the later-text rule of
+    :func:`_data_units_holding`, for a file a body line's fetch writes (fix round 2, FDMF5). A name counts where it
+    starts a word or a path part (``sh /tmp/a``, ``sh i.sh.1``)."""
+    other = (text[:start] + "\n" + text[end:]).translate(_DEQUOTE)
+    if any(marker in other for marker in _LATER_SYNTAX) or _LATER_WORD_RE.search(other):
+        return False
+    return all(name and not re.search(rf"(?<![\w.-]){re.escape(name)}", other) for name in names)
 
 
 def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:

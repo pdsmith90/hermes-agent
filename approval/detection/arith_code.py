@@ -201,6 +201,120 @@ def _numeric_curl(segment: str) -> bool:
             and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
 
 
+# The files a fetch writes (fix round 2, FDMF5): curl's and wget's options this reading knows, the ones that write
+# a file named by their value or by the URL, and an output redirection. Any other option (`-K`, `-J`, `--output-dir`,
+# `-D`, `--trace`, wget's `-P`, `-r`, `--content-disposition` …) makes the files unknown.
+_FETCH_PROGRAMS = frozenset({"curl", "wget", "/usr/bin/curl", "/usr/bin/wget", "/bin/curl", "/bin/wget"})
+_CURL_WRITE_VALUE = {"o": "--output", "c": "--cookie-jar"}
+_CURL_REMOTE_NAME = frozenset({"--remote-name", "--remote-name-all"})
+_WGET_SHORT_VALUE = frozenset("OTtU")
+_WGET_SHORT_FLAG = frozenset("qSvc")
+_WGET_LONG_VALUE = frozenset({"--output-document", "--timeout", "--tries", "--user-agent", "--header"})
+_WGET_LONG_FLAG = frozenset({"--quiet", "--no-verbose", "--server-response", "--spider", "--no-check-certificate",
+                             "--no-cache", "--continue"})
+_BODY_REDIRECTION_RE = re.compile(r"(?:\d*|&)(>>?|<)(&?)\s*([^\s;&|<>()]*)")
+
+
+def fetch_outputs(body: str) -> list[str] | None:
+    """The files the fetch command *body* (one simple command) writes, or None when they are unknown: ``curl -o
+    FILE``, ``-O`` (the URL's name), ``-c JAR``, ``wget`` (``-O FILE``, else the URL's name), and a ``>`` / ``>>``
+    target other than ``/dev/null``. Stdout (``-o -``, ``-O -``) and ``--spider`` write none."""
+    outputs = []
+    for redirect, dup, target in _BODY_REDIRECTION_RE.findall(body):
+        if redirect != "<" and not dup and target != "/dev/null":
+            outputs.append(target)
+    words = _split(_BODY_REDIRECTION_RE.sub(" ", body))
+    if not words or words[0] not in _FETCH_PROGRAMS:
+        return None
+    found = (_curl_outputs if words[0].endswith("curl") else _wget_outputs)(words[1:])
+    if found is None or not all(re.fullmatch(r"[\w./~+,-]+", out) for out in outputs + found):
+        return None
+    return outputs + found
+
+
+def _url_name(url: str) -> str:
+    """The file name a fetch gives the URL's document: the last part of its path, without query or fragment."""
+    path = url.partition("://")[2].partition("/")[2] if "://" in url else url.partition("/")[2]
+    return re.split(r"[?#]", path)[0].rpartition("/")[2]
+
+
+def _curl_outputs(args: list[str]) -> list[str] | None:
+    outputs, urls, remote, k = [], [], False, 0
+    while k < len(args):
+        word = args[k]
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in _CURL_REMOTE_NAME and not eq:
+                remote = True
+            elif name in _CURL_LONG_VALUE:
+                if not eq:
+                    if k + 1 >= len(args):
+                        return None
+                    k, value = k + 1, args[k + 1]
+                if name in ("--output", "--cookie-jar") and value not in ("-", "/dev/null"):
+                    outputs.append(value)
+                urls += [value] if name == "--url" else []
+            elif name not in _CURL_LONG_FLAG or eq:
+                return None
+        elif word.startswith("-") and len(word) > 1:
+            for n, letter in enumerate(word[1:], 2):
+                if letter in _CURL_SHORT_VALUE:
+                    value = word[n:]
+                    if not value:
+                        if k + 1 >= len(args):
+                            return None
+                        k, value = k + 1, args[k + 1]
+                    if letter in _CURL_WRITE_VALUE and value not in ("-", "/dev/null"):
+                        outputs.append(value)
+                    break
+                if letter == "O":
+                    remote = True
+                elif letter not in _CURL_SHORT_FLAG:
+                    return None
+        else:
+            urls.append(word)
+        k += 1
+    return outputs + [name for name in map(_url_name, urls) if name] if remote else outputs
+
+
+def _wget_outputs(args: list[str]) -> list[str] | None:
+    document, spider, urls, k = None, False, [], 0
+    while k < len(args):
+        word = args[k]
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in _WGET_LONG_VALUE:
+                if not eq:
+                    if k + 1 >= len(args):
+                        return None
+                    k, value = k + 1, args[k + 1]
+                document = value if name == "--output-document" else document
+            elif name in _WGET_LONG_FLAG and not eq:
+                spider = spider or name == "--spider"
+            else:
+                return None
+        elif word == "-nv":
+            pass
+        elif word.startswith("-") and len(word) > 1:
+            for n, letter in enumerate(word[1:], 2):
+                if letter in _WGET_SHORT_VALUE:
+                    value = word[n:]
+                    if not value:
+                        if k + 1 >= len(args):
+                            return None
+                        k, value = k + 1, args[k + 1]
+                    document = value if letter == "O" else document
+                    break
+                if letter not in _WGET_SHORT_FLAG:
+                    return None
+        else:
+            urls.append(word)
+        k += 1
+    if spider or document in ("-", "/dev/null"):
+        return []
+    return [document] if document is not None else [_url_name(url) or "index.html" for url in urls]
+
+
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
     """The offset of the *closer* that balances an *opener* just before *start*, or the end of *text*."""
     depth = 1

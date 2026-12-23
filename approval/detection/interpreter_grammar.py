@@ -31,9 +31,10 @@ import functools
 import re
 import shlex
 
-from approval.detection.arith_code import arithmetic_fetch, marks_in_code
+from approval.detection.arith_code import arithmetic_fetch, fetch_outputs, marks_in_code
 from approval.detection.group_stdin import group_procsub_fetch
-from approval.detection.shell_heredoc import data_heredoc_bodies, one_command_substitution
+from approval.detection.shell_heredoc import (
+    data_heredoc_bodies, names_unreached, one_command_substitution, substitution_body)
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
@@ -426,11 +427,18 @@ def _in_data_heredoc(text: str, start: int, end: int, bodies: list[tuple[int, in
     (d), item 5): the floors read body lines as commands, but a quoted body is literal text, and in an unquoted one
     a fetch that opens the line is substituted into the data (``echo "$(curl …)"``) when it is one simple command.
     Elsewhere in an unquoted body (``$($(curl …))``), and as a list that runs what it fetched (``$(curl … -o /tmp/a;
-    sh /tmp/a)``, fix round 1 DMF4), it is still a command."""
+    sh /tmp/a)``, fix round 1 DMF4), it is still a command; so is a fetch whose files are unknown, or that writes a
+    file other text names or may reach (``$(curl … -o /tmp/a)⏎EOF⏎sh /tmp/a``, fix round 2 FDMF5)."""
     for body_start, body_end, quoted in bodies:
         if body_start <= start < body_end:
-            return quoted or (not text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t")
-                              and one_command_substitution(text[start:end]))
+            if quoted:
+                return True
+            if text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t") or \
+                    not one_command_substitution(text[start:end]):
+                return False
+            outputs = fetch_outputs(substitution_body(text[start:end]))
+            return outputs is not None and (not outputs or names_unreached(
+                text, start, end, [output.rpartition("/")[2] for output in outputs]))
     return False
 
 
