@@ -31,10 +31,10 @@ import functools
 import re
 import shlex
 
-from approval.detection.arith_code import arithmetic_fetch, fetch_outputs, marks_in_code
+from approval.detection.arith_code import arithmetic_fetch, fetch_writes_no_file, marks_in_code
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
-    data_heredoc_bodies, names_unreached, one_command_substitution, substitution_body)
+    data_heredoc_bodies, one_command_substitution, substitution_body)
 from approval.detection.variant_case import original_case
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
@@ -431,8 +431,9 @@ def _in_data_heredoc(text: str, start: int, end: int, bodies: list[tuple[int, in
     (d), item 5): the floors read body lines as commands, but a quoted body is literal text, and in an unquoted one
     a fetch that opens the line is substituted into the data (``echo "$(curl …)"``) when it is one simple command.
     Elsewhere in an unquoted body (``$($(curl …))``), and as a list that runs what it fetched (``$(curl … -o /tmp/a;
-    sh /tmp/a)``, fix round 1 DMF4), it is still a command; so is a fetch whose files are unknown, or that writes a
-    file other text names or may reach (``$(curl … -o /tmp/a)⏎EOF⏎sh /tmp/a``, fix round 2 FDMF5)."""
+    sh /tmp/a)``, fix round 1 DMF4), it is still a command; so is a fetch that may write a file: later text can run
+    it in more ways than a reading of that text can name (``make``, ``git commit`` hooks, ``python3 -m``, ``npm
+    test``, ``node -e require``; fix round 3 FD2MF3, FD2MF4, which replaces fix round 2's FDMF5 reading)."""
     for body_start, body_end, quoted in bodies:
         if body_start <= start < body_end:
             if quoted:
@@ -440,9 +441,7 @@ def _in_data_heredoc(text: str, start: int, end: int, bodies: list[tuple[int, in
             if text[max(body_start, text.rfind("\n", 0, start) + 1):start].strip(" \t") or \
                     not one_command_substitution(text[start:end]):
                 return False
-            outputs = fetch_outputs(substitution_body(text[start:end]))
-            return outputs is not None and (not outputs or names_unreached(
-                text, start, end, [output.rpartition("/")[2] for output in outputs]))
+            return fetch_writes_no_file(substitution_body(text[start:end]))
     return False
 
 

@@ -446,17 +446,6 @@ def substitution_body(word: str) -> str | None:
     return None
 
 
-def names_unreached(text: str, start: int, end: int, names: list[str]) -> bool:
-    """Whether nothing outside ``text[start:end]`` names one of the file *names* or may reach a file without naming
-    it (a glob, a variable, braces, a walker such as ``xargs`` or ``source``): the later-text rule of
-    :func:`_data_units_holding`, for a file a body line's fetch writes (fix round 2, FDMF5). A name counts where it
-    starts a word or a path part and ends a word (``sh /tmp/a``, ``sh i.sh.1``, not ``echo all``)."""
-    other = (text[:start] + "\n" + text[end:]).translate(_DEQUOTE)
-    if any(marker in other for marker in _LATER_SYNTAX) or _LATER_WORD_RE.search(other):
-        return False
-    return all(name and not re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", other) for name in names)
-
-
 def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
     """``(start, end, quoted)`` of each heredoc body (terminator line included) that a program which runs no code
     reads (:data:`_DATA_OWNER_RE`, behind value-only wrappers), whose output goes only to text filters or a plain

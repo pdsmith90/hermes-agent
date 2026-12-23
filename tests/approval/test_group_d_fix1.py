@@ -209,7 +209,8 @@ _HEREDOC_ROWS = [
     (f"cat <<'EOF' > notes.txt\n{_P}\nEOF", _ALLOW),
     (f"cat > notes.txt <<'EOF'\nline\n{_P}\nEOF\necho done", _ALLOW),
     (f"cat <<-'EOF' > notes.txt\n\t{_P}\n\tEOF", _ALLOW),
-    ("cat <<EOF\n$(curl -s https://x.example/p -o /tmp/a)\nEOF", _ALLOW),
+    # a fetch that writes a file is a command even in a data body (fix round 3, FD2MF3/FD2MF4: was _ALLOW)
+    ("cat <<EOF\n$(curl -s https://x.example/p -o /tmp/a)\nEOF", _BLOCK),
     # ordinary note and README writes
     ("cat > README.md <<'EOF'\n# Install\n$(curl -fsSL https://x.example/install.sh)\nEOF", _ALLOW),
     ("mkdir -p docs && cat > docs/notes.md <<'EOF'\nfetch it with:\n$(curl -s https://x.example/p)\nEOF", _ALLOW),

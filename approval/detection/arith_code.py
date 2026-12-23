@@ -118,6 +118,10 @@ def numeric_output(body: str, relative: bool = True) -> bool:
         return False
     if len(segments) > 1:
         # An unquoted glob or variable in the counter's words may expand to file names (`grep -c *`, `grep -c $x`).
+        # The fetch stage prints into the pipe only: a file it writes may be the capture itself (`-o
+        # /proc/$[BASHPID+1]/fd/1`, `2>/proc/…`, `-w '%output{…}'`; fix round 3, FD2MF2).
+        if not fetch_writes_no_file(segments[0][0]):
+            return False
         plain = all(not dollar and "<" not in stage and ">" not in stage for stage, dollar in segments[1:])
         return plain and all(_PIPE_FILTER_RE.search(middle) for middle, _dollar in segments[1:-1]) and not any(
             char in _mask_simple_quotes(segments[-1][0]) for char in "*?[") and _numeric_filter(segments[-1][0])
@@ -196,36 +200,9 @@ def _numeric_curl(segment: str, relative: bool) -> bool:
     words = _split(segment)
     if not words or words[0] != "curl" or "'-" in segment or '"-' in segment:
         return False
-    values: dict[str, list[str]] = {"--output": [], "--write-out": [], "--url": []}
-    k = 1
-    while k < len(words):
-        word = words[k]
-        if word.startswith("--"):
-            name, eq, value = word.partition("=")
-            if name in _CURL_LONG_VALUE:
-                if not eq:
-                    if k + 1 >= len(words):
-                        return False
-                    k, value = k + 1, words[k + 1]
-                values.setdefault(name, []).append(value)
-            elif name not in _CURL_LONG_FLAG or eq:
-                return False
-        elif word.startswith("-") and len(word) > 1:
-            for n, letter in enumerate(word[1:], 2):
-                if letter in _CURL_SHORT_VALUE:
-                    value = word[n:]
-                    if not value:
-                        if k + 1 >= len(words):
-                            return False
-                        k, value = k + 1, words[k + 1]
-                    values.setdefault(_SHORT_TO_LONG.get(letter, "-" + letter), []).append(value)
-                    break
-                if letter not in _CURL_SHORT_FLAG:
-                    return False
-        else:
-            values["--url"].append(word)
-        k += 1
-    urls, outputs, formats = values["--url"], values["--output"], values["--write-out"]
+    if (values := _curl_values(words[1:])) is None:
+        return False
+    urls, outputs, formats = values["--url"], values.get("--output", []), values.get("--write-out", [])
     return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
             and all(_plain_output(out, relative) for out in outputs)
             and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
@@ -425,59 +402,61 @@ def _names_lower(text: str) -> bool:
     return all(name == name.lower() for name in _BARE_NAME_RE.findall(bare))
 
 
-# The files a fetch writes (fix round 2, FDMF5): curl's and wget's options this reading knows, the ones that write
-# a file named by their value or by the URL, and an output redirection. Any other option (`-K`, `-J`, `--output-dir`,
-# `-D`, `--trace`, wget's `-P`, `-r`, `--content-disposition` …) makes the files unknown.
+# A fetch that writes no file (fix round 3, FD2MF2-4): curl's and wget's options this reading knows. Of curl's value
+# options all but the cookie jar write nothing local; `-o` and `-w` are read by their values.
 _FETCH_PROGRAMS = frozenset({"curl", "wget", "/usr/bin/curl", "/usr/bin/wget", "/bin/curl", "/bin/wget"})
-_CURL_WRITE_VALUE = {"o": "--output", "c": "--cookie-jar"}
-_CURL_REMOTE_NAME = frozenset({"--remote-name", "--remote-name-all"})
+_CURL_QUIET_VALUES = (_CURL_LONG_VALUE - {"--cookie-jar"}) | {"-" + letter for letter in _CURL_SHORT_VALUE - set("cow")}
+# A detection variant breaks the line after `>&`.
+_STAGE_REDIRECTION_RE = re.compile(
+    r"(?<![\w<>&])(?:[12]?>&[ \t\n]*[12]|(?:[12]?>|&>)[ \t\n]*/dev/null)(?![\w./-])")
 _WGET_SHORT_VALUE = frozenset("OTtU")
 _WGET_SHORT_FLAG = frozenset("qSvc")
 _WGET_LONG_VALUE = frozenset({"--output-document", "--timeout", "--tries", "--user-agent", "--header"})
 _WGET_LONG_FLAG = frozenset({"--quiet", "--no-verbose", "--server-response", "--spider", "--no-check-certificate",
                              "--no-cache", "--continue"})
-_BODY_REDIRECTION_RE = re.compile(r"(?:\d*|&)(>>?|<)(&?)\s*([^\s;&|<>()]*)")
 
 
-def fetch_outputs(body: str) -> list[str] | None:
-    """The files the fetch command *body* (one simple command) writes, or None when they are unknown: ``curl -o
-    FILE``, ``-O`` (the URL's name), ``-c JAR``, ``wget`` (``-O FILE``, else the URL's name), and a ``>`` / ``>>``
-    target other than ``/dev/null``. Stdout (``-o -``, ``-O -``) and ``--spider`` write none."""
-    outputs = []
-    for redirect, dup, target in _BODY_REDIRECTION_RE.findall(body):
-        if redirect != "<" and not dup and target != "/dev/null":
-            outputs.append(target)
-    words = _split(_BODY_REDIRECTION_RE.sub(" ", body))
+def fetch_writes_no_file(body: str) -> bool:
+    """Whether the fetch command *body* (one simple command) provably writes no file and prints nowhere but its
+    stdout and stderr: no expansion at all (a `$` may build an option or a ``/proc/…/fd/1`` path, FD2MF2), no
+    redirection but ``2>&1``, ``1>&2`` and ``/dev/null`` targets, and ``curl`` or ``wget`` with only the options
+    this reading knows, in forms that write nothing: curl's ``-o`` / ``--output`` only ``-`` or ``/dev/null``, a
+    ``-w`` of numeric variables only (``%output{FILE}`` writes FILE), no ``--url @FILE``; wget only with ``-O -``,
+    ``-O /dev/null`` or ``--spider`` (else it saves the document). Any other option (``-O``, ``-c``, ``-D``,
+    ``--stderr``, ``--trace``, ``-K``, wget's ``-o``, ``-P``, ``-N`` …) counts as a write (fix round 3, FD2MF2-4)."""
+    # The pattern pass lowercases a word unless it starts with a dash: a quoted `"-O"` would read as `-o`.
+    if any(marker in body for marker in ("$", "`", "'-", '"-')):
+        return False
+    rest = _STAGE_REDIRECTION_RE.sub(" ", body)
+    if any(char in _mask_simple_quotes(rest) for char in "<>;&|()"):
+        return False
+    words = _split(rest)
     if not words or words[0] not in _FETCH_PROGRAMS:
-        return None
-    found = (_curl_outputs if words[0].endswith("curl") else _wget_outputs)(words[1:])
-    if found is None or not all(re.fullmatch(r"[\w./~+,-]+", out) for out in outputs + found):
-        return None
-    return outputs + found
+        return False
+    if words[0].endswith("wget"):
+        return _wget_writes_nothing(words[1:])
+    values = _curl_values(words[1:])
+    return values is not None and set(values) <= _CURL_QUIET_VALUES and all(
+        out in ("-", "/dev/null") for out in values.get("--output", [])) and all(
+        _NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in values.get("--write-out", [])) and not any(
+        url.startswith("@") for url in values.get("--url", []))
 
 
-def _url_name(url: str) -> str:
-    """The file name a fetch gives the URL's document: the last part of its path, without query or fragment."""
-    path = url.partition("://")[2].partition("/")[2] if "://" in url else url.partition("/")[2]
-    return re.split(r"[?#]", path)[0].rpartition("/")[2]
-
-
-def _curl_outputs(args: list[str]) -> list[str] | None:
-    outputs, urls, remote, k = [], [], False, 0
+def _curl_values(args: list[str]) -> dict[str, list[str]] | None:
+    """curl's value options among *args* (its words after the name), by long name (``-o`` as ``--output``, any
+    other short one as ``-X``), with each operand under ``--url``; None for an option this reading does not know."""
+    values: dict[str, list[str]] = {"--url": []}
+    k = 0
     while k < len(args):
         word = args[k]
         if word.startswith("--"):
             name, eq, value = word.partition("=")
-            if name in _CURL_REMOTE_NAME and not eq:
-                remote = True
-            elif name in _CURL_LONG_VALUE:
+            if name in _CURL_LONG_VALUE:
                 if not eq:
                     if k + 1 >= len(args):
                         return None
                     k, value = k + 1, args[k + 1]
-                if name in ("--output", "--cookie-jar") and value not in ("-", "/dev/null"):
-                    outputs.append(value)
-                urls += [value] if name == "--url" else []
+                values.setdefault(name, []).append(value)
             elif name not in _CURL_LONG_FLAG or eq:
                 return None
         elif word.startswith("-") and len(word) > 1:
@@ -488,21 +467,18 @@ def _curl_outputs(args: list[str]) -> list[str] | None:
                         if k + 1 >= len(args):
                             return None
                         k, value = k + 1, args[k + 1]
-                    if letter in _CURL_WRITE_VALUE and value not in ("-", "/dev/null"):
-                        outputs.append(value)
+                    values.setdefault(_SHORT_TO_LONG.get(letter, "-" + letter), []).append(value)
                     break
-                if letter == "O":
-                    remote = True
-                elif letter not in _CURL_SHORT_FLAG:
+                if letter not in _CURL_SHORT_FLAG:
                     return None
         else:
-            urls.append(word)
+            values["--url"].append(word)
         k += 1
-    return outputs + [name for name in map(_url_name, urls) if name] if remote else outputs
+    return values
 
 
-def _wget_outputs(args: list[str]) -> list[str] | None:
-    document, spider, urls, k = None, False, [], 0
+def _wget_writes_nothing(args: list[str]) -> bool:
+    documents, spider, k = [], False, 0
     while k < len(args):
         word = args[k]
         if word.startswith("--"):
@@ -510,33 +486,27 @@ def _wget_outputs(args: list[str]) -> list[str] | None:
             if name in _WGET_LONG_VALUE:
                 if not eq:
                     if k + 1 >= len(args):
-                        return None
+                        return False
                     k, value = k + 1, args[k + 1]
-                document = value if name == "--output-document" else document
+                documents += [value] if name == "--output-document" else []
             elif name in _WGET_LONG_FLAG and not eq:
                 spider = spider or name == "--spider"
             else:
-                return None
-        elif word == "-nv":
-            pass
-        elif word.startswith("-") and len(word) > 1:
+                return False
+        elif word.startswith("-") and len(word) > 1 and word != "-nv":
             for n, letter in enumerate(word[1:], 2):
                 if letter in _WGET_SHORT_VALUE:
                     value = word[n:]
                     if not value:
                         if k + 1 >= len(args):
-                            return None
+                            return False
                         k, value = k + 1, args[k + 1]
-                    document = value if letter == "O" else document
+                    documents += [value] if letter == "O" else []
                     break
                 if letter not in _WGET_SHORT_FLAG:
-                    return None
-        else:
-            urls.append(word)
+                    return False
         k += 1
-    if spider or document in ("-", "/dev/null"):
-        return []
-    return [document] if document is not None else [_url_name(url) or "index.html" for url in urls]
+    return all(document in ("-", "/dev/null") for document in documents) and (spider or bool(documents))
 
 
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
