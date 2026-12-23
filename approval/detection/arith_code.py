@@ -13,6 +13,7 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
+import functools
 import re
 
 from approval.detection.parser_budget import _scan_shell
@@ -39,8 +40,15 @@ def arithmetic_fetch(text: str) -> int | None:
 def marks_in_code(code: str, marks: list[int]) -> bool:
     """Whether a mark (where a carrier's code holds a fetch's expanded output) stands in an arithmetic context or in
     the value of an assignment at a command position of *code*: the carrier parses the fetched text there as code."""
-    spans = arithmetic_spans(code) + _assignment_values(code)
-    return any(opened <= mark < closed for mark in marks for opened, closed in spans)
+    if not marks or ("=" not in code and not _MAY_EVALUATE_RE.search(code)):
+        return False
+    return any(opened <= mark < closed for mark in marks for opened, closed in _code_spans(code))
+
+
+@functools.lru_cache(maxsize=64)
+def _code_spans(code: str) -> tuple:
+    """:func:`marks_in_code`'s spans, once per text: the detection variants of one command carry the same code."""
+    return tuple(arithmetic_spans(code) + _assignment_values(code))
 
 
 def _fetch_starts(text: str, start: int, end: int) -> list[int]:

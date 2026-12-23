@@ -12,6 +12,7 @@ own option grammar at each ``sudo`` / ``sudoedit`` word: getopt bundles (``-ES``
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
 
+import functools
 import itertools
 import re
 
@@ -183,6 +184,7 @@ def _carried_texts(text: str):
                 yield from (match.group(2) for match in _CALL_STRING_RE.finditer(token) if "sudo" in match.group(2))
 
 
+@functools.lru_cache(maxsize=64)
 def _carried_requests_stdin(text: str, depth: int) -> bool:
     """Whether the carried command *text* (or a command carried inside it) runs a sudo that reads its stdin where
     *text* feeds that stdin. A sudo the carried command does not feed reads the carrier's own stdin (the ssh
