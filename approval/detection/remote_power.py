@@ -25,6 +25,7 @@ _MAX_REMOTE_CHARS = 16384
 # command then prompts.
 _REDIRECT_RE = re.compile(r"[0-9]*[<>]|&>")
 UNREADABLE = "\0"
+NESTED_TOO_DEEP = "remote command nested too deep to read"
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
 
 
@@ -85,17 +86,20 @@ def _only_data_commands(remote: str, word_spans) -> bool:
 
 def _power_verdict(remote: str):
     """The first local power rule the remote command matches, over the floor's own variants (wrappers
-    peeled, carriers unwrapped), ignoring every other hardline rule so none can mask it."""
+    peeled, carriers unwrapped), ignoring every other hardline rule so none can mask it. Code the variants
+    could not finish (eval or groups nested past their depth) prompts, as the local floor fails closed there
+    (decision 44, review SF3)."""
     from approval.detection.patterns import HARDLINE_PATTERNS_COMPILED
     from approval.detection.wrappers import hardline_detection_variants
 
     rules = [(rule, description) for rule, description, _ in HARDLINE_PATTERNS_COMPILED if description in POWER_DESCRIPTIONS]
-    for variant in hardline_detection_variants(remote, capped=[]):
+    capped: list[str] = []
+    for variant in hardline_detection_variants(remote, capped=capped):
         lowered = variant.lower()
         for rule, description in rules:
             if rule.search(lowered):
                 return (True, description)
-    return None
+    return (True, NESTED_TOO_DEEP) if capped else None
 
 
 class SshRemotePowerMatcher:
