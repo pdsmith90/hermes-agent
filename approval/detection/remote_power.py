@@ -6,6 +6,7 @@ command is read the way ssh builds it (arguments after the host, joined with spa
 against the local power rules, so their wrappers, paths and the ``sudo -l`` listing excuse apply.
 """
 
+import functools
 import re
 import shlex
 
@@ -27,6 +28,8 @@ _REDIRECT_RE = re.compile(r"[0-9]*[<>]|&>")
 UNREADABLE = "\0"
 NESTED_TOO_DEEP = "remote command nested too deep to read"
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
+# Words after which a line break leaves the command open (`then<LF>reboot` is `then reboot`).
+_BODY_OPENERS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "in", "!", "time"})
 
 
 def _names_power_word(text: str) -> bool:
@@ -46,13 +49,26 @@ _DATA_COMMANDS = frozenset({
 
 
 def _remote_command(rest: str) -> str | None:
-    """The command ssh runs on the host, from the text after the ``ssh`` word, or None (no command).
-    Like OpenSSH, options are read again after the host unless ``--`` ended them (`ssh db -tt cmd`)."""
+    """The command ssh runs on the host, from the text after the ``ssh`` word, or None (no command)."""
+    start = _remote_command_start(rest)
+    if start is None or start < 0:
+        return None if start is None else UNREADABLE
+    remote = rest[start:].strip()
+    try:
+        return " ".join(shlex.split(remote))  # ssh joins its arguments with spaces
+    except ValueError:
+        return remote
+
+
+def _remote_command_start(rest: str) -> int | None:
+    """Where in *rest* (the text after the ``ssh`` word) the remote command starts; None for no command, -1 for a
+    redirect among ssh's own words. Like OpenSSH, options are read again after the host unless ``--`` ended them
+    (`ssh db -tt cmd`)."""
     pos, value_next, options, host_seen = 0, False, True, False
     while match := _WORD_RE.match(rest, pos):
         word, word_end = match.group(1), match.end()
         if _REDIRECT_RE.match(word):
-            return UNREADABLE
+            return -1
         if value_next:
             value_next = False
         elif options and word == "--":
@@ -68,13 +84,91 @@ def _remote_command(rest: str) -> str | None:
         elif not host_seen:
             host_seen = True  # OpenSSH reads options again after the host unless `--` came first
         else:  # the rest of the command line is the remote command
-            remote = rest[match.start():].strip()
-            try:
-                return " ".join(shlex.split(remote))  # ssh joins its arguments with spaces
-            except ValueError:
-                return remote
+            return match.start(1)
         pos = word_end
     return None
+
+
+@functools.lru_cache(maxsize=256)
+def remote_line_breaks(command: str) -> frozenset[int]:
+    """Offsets of the line breaks inside this side's quotes that end a command in an ssh remote command (final
+    review S3). ssh joins its arguments with spaces and the remote shell reads a line break there as ``;``, so
+    ``ssh host 'ls<LF>reboot'`` runs reboot; the quoted-newline mask (:mod:`quoted_newlines`) writes these as
+    ``;`` and every other quoted line break as a space. A line break inside the remote text's own quotes, after
+    ``|``, ``&``, ``;``, an opener or a reserved word (the command goes on), or after a remote heredoc operator
+    stays a blank."""
+    if "ssh" not in command.translate(_QUOTE_CHARS).lower():
+        return frozenset()
+    from approval.detection.patterns import (
+        _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
+    )
+
+    breaks: set[int] = set()
+    for _, end, word in _iter_shell_command_word_spans(command):
+        name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower()
+        if name.removesuffix(".exe") != "ssh":
+            continue
+        segment = _shell_command_segment(command, end)
+        segment_start = command.find(segment, end)
+        if "\n" not in segment or segment_start < 0:
+            continue
+        start = _remote_command_start(segment)
+        if start is not None and start >= 0:
+            breaks.update(_remote_breaks(command, segment_start + start, segment_start + len(segment)))
+    return frozenset(breaks)
+
+
+def _remote_breaks(command: str, start: int, end: int):
+    """The raw offsets in ``command[start:end]`` (ssh's remote words) of line breaks that end a remote command."""
+    from approval.detection.parser_budget import _scan_shell
+
+    # The remote shell's text, built as ssh builds it (this side's quotes and escapes removed, words joined by
+    # one space), with the raw offset of each char (-1: not from the raw text).
+    chars, origin, space, in_word = [], [], False, False
+    for kind, i, j, quote in _scan_shell(command, start, end, subst="uq", comments=True):
+        if kind == "comment":
+            break
+        if kind == "char" and quote is None and command[i] in " \t\n":
+            space, in_word = space or in_word, False
+            continue
+        if space:
+            chars.append(" ")
+            origin.append(-1)
+            space = False
+        in_word = True
+        if kind == "esc":
+            escaped = command[i + 1]
+            if quote is None or escaped in '$`"\\\n':
+                if escaped != "\n":  # a backslash-newline joins lines
+                    chars.append(escaped)
+                    origin.append(i + 1)
+            else:
+                chars.extend(("\\", escaped))
+                origin.extend((i, i + 1))
+        elif kind == "subst":
+            chars.append("x")  # this side runs it; its output is unknown
+            origin.append(-1)
+        elif kind == "char":
+            chars.append(command[i])
+            origin.append(i)
+    remote = "".join(chars)
+    chosen: set[int] = set()
+    for kind, k, _, quote in _scan_shell(remote, comments=True):
+        if kind != "char" or quote is not None:
+            continue
+        if remote.startswith("<<", k):
+            break  # a heredoc body follows: its lines are data
+        if remote[k] != "\n" or origin[k] < 0:
+            continue
+        before = k - 1
+        while before >= 0 and remote[before] in " \t\r\n" and before not in chosen:
+            before -= 1
+        if before < 0 or before in chosen or remote[before] in "|&;({":
+            continue
+        if remote[:before + 1].rsplit(None, 1)[-1] in _BODY_OPENERS:
+            continue
+        chosen.add(k)
+        yield origin[k]
 
 
 def _only_data_commands(remote: str, word_spans) -> bool:
