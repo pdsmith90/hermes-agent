@@ -122,7 +122,7 @@ _REACHING_WORDS = frozenset((
     "assert create_function include_string load loadstring dofile loadfile evalq parse source subst uplevel "
     "system system2 spawn fork popen open require require_relative include include_once require_once autoload "
     "do qx readpipe readline readlines gets input stdin STDIN ARGF DATA "
-    "getattr __import__ __builtins__ builtins globals vars locals breakpoint importlib "
+    "getattr __import__ __builtins__ builtins globals vars locals breakpoint importlib import from "
     "constructor this globalThis global window self module process Reflect Deno Bun "
     "setTimeout setInterval setImmediate execScript runInThisContext runInNewContext runInContext "
     "send public_send __send__ method public_method instance_method define_method binding Kernel Object "
