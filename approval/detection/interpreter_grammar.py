@@ -431,7 +431,7 @@ def _reparsed_list_fetch(text: str, depth: int = 0):
         values = _expanded_words(text, _carrier_words(text, end, command_end))
         if not any(_MARK in value for value in values):
             continue
-        for code in _carried_codes(name, values):
+        for code in _carried_codes(name, tuple(values)):
             lists = _ListScan(code)
             marks = [index for index, char in enumerate(code) if char == _MARK]
             if any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks) or (
@@ -481,12 +481,13 @@ def _carrier_hint_re() -> "re.Pattern[str]":
     return re.compile(rf"(?<![\w.-])(?:{'|'.join(names)})(?![\w-])", re.IGNORECASE)
 
 
-def _carried_codes(name: str, values: list[str]) -> list[str]:
+@functools.lru_cache(maxsize=64)
+def _carried_codes(name: str, values: tuple[str, ...]) -> tuple[str, ...]:
     """The code the detection variants' unwrappers take from the command *name* with the argument words *values*
     (as the program receives them, marks included): the payload variants' (``patterns._nested_payloads``),
     ``wrappers.launcher_payloads`` and the remote-exec floor's ``stdin_programs.carrier_splice``, each run on the
     command re-quoted, so a carrier any of them unwraps is read here too (fix-3 review F3MF1). Only code that
-    holds a mark."""
+    holds a mark. Cached: the detection variants of one command give the same words here."""
     from approval.detection.patterns import _ARGV_CARRIERS, _STRING_CARRIERS, _nested_payloads
     from approval.detection.stdin_programs import carrier_splice, is_spliced_program
     from approval.detection.wrappers import launcher_payloads
@@ -498,7 +499,7 @@ def _carried_codes(name: str, values: list[str]) -> list[str]:
     if name in _ARGV_CARRIERS or name in _STRING_CARRIERS or is_spliced_program(name):
         if (splice := carrier_splice(command, 0, name)) is not None:
             codes += [splice[2] + command[splice[1]:], splice[3]]
-    return [code for code in dict.fromkeys(codes) if code and code != command and _MARK in code]
+    return tuple(code for code in dict.fromkeys(codes) if code and code != command and _MARK in code)
 
 
 def _expanded_words(text: str, words: list) -> list[str]:
