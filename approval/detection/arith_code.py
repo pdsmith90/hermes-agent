@@ -100,9 +100,10 @@ _SHORT_TO_LONG = {"o": "--output", "w": "--write-out"}
 _OUTPUT_PART_RE = re.compile(r"[\w+,][\w.+,-]*")
 _DEVICE_PARTS = frozenset({"dev", "proc", "fd", "self", "thread-self", "stdin", "stdout", "stderr", "tty", "pts"})
 # The programs the numeric reading trusts, redefined in the same command (FDMF6 (d)), and a change of directory.
+# The floor reads a lower-cased variant, so `PATH=` is matched in any case.
 _TRUSTED = r"(?:curl|wget|wc|grep|egrep|fgrep|jq|head|tail|uniq|cut|tr|column|cat)"
 _SHADOWS_RE = re.compile(
-    rf"(?<![\w./-])(?:alias|hash|enable)(?![\w./-])|(?<![\w./-])PATH\+?=|(?<![\w./-]){_TRUSTED}\s*\(\s*\)"
+    rf"(?<![\w./-])(?:alias|hash|enable)(?![\w./-])|(?<![\w./-])(?i:PATH)\+?=|(?<![\w./-]){_TRUSTED}\s*\(\s*\)"
     rf"|(?<![\w./-])function\s+{_TRUSTED}(?![\w./-])")
 _CHANGES_DIRECTORY_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 
