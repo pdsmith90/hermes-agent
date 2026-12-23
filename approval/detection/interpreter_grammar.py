@@ -862,20 +862,27 @@ def _awk_regex_end(program: str, start: int) -> int | None:
     line ends first. A ``/`` inside a bracket expression does not close it. Brackets are counted as gawk's lexer
     counts them (awkgram.y, yylex): a ``[`` opens one outside a bracket expression, and inside one only before
     ``:`` (``[[:alpha:]/]``); a ``]`` closes one unless it is the expression's first member (fix-2 review
-    F2SF5)."""
+    F2SF5). The scan jumps to the next character that matters where it stands (_AWK_REGEX_STOPS)."""
     index, depth, members = start + 1, 0, -1  # open brackets; where the outer expression's members start
-    while index < len(program) and program[index] != "\n":
+    while (stop := _AWK_REGEX_STOPS[depth > 0].search(program, index)) is not None:
+        index = stop.start()
         char = program[index]
+        if char == "\n":
+            return None
         if char == "\\":
             index += 2
             continue
-        if char == "[" and (not depth or program.startswith(":", index + 1)):
+        if char == "[":
             depth += 1
             if depth == 1:
                 members = index + 1 + program.startswith("^", index + 1)
-        elif char == "]" and depth and index != members:  # `[]…]`: a first `]` is a member
-            depth -= 1
-        elif char == "/" and not depth:
+        elif char == "]":
+            depth -= index != members  # `[]…]`: a first `]` is a member
+        else:  # a `/` outside brackets
             return index + 1
         index += 1
     return None
+
+
+# What _awk_regex_end acts on outside a bracket expression, and inside one (there a `[` counts only before `:`).
+_AWK_REGEX_STOPS = (re.compile(r"[\\\[/\n]"), re.compile(r"\\|\[:|[\]\n]"))
