@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import bisect
 import re
+import shlex
 
 # Non-shell interpreters whose quoted heredoc bodies are data for THAT interpreter; optional
 # VAR=... assignments, ``env`` and a path prefix allowed. Narrow on purpose: unmatched = visible.
@@ -531,26 +532,27 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
 
 def _first_foreign_command(text: str) -> int:
     """Where the first command of *text* starts whose name is not in :data:`_PLAIN_PREFIX_COMMANDS` (``printf``
-    without ``-v`` and ``set`` with error and trace options count too), or the end of *text*. Quoted text and an
-    escaped character split nothing, and a comment is no command."""
-    blanked, k, quote = list(text), 0, None
+    with no option word and ``set`` with error and trace options count too), or the end of *text*. Quoted text
+    (``$'…'`` with its escapes too) and an escaped character split nothing, and a comment is no command: a ``#``
+    after an unescaped blank or separator (fix round 3, FD2N1)."""
+    blanked, uncommented, k, quote = list(text), list(text), 0, None
     while k < len(text):
         char = text[k]
-        if quote is None and char == "#" and (k == 0 or text[k - 1].isspace() or text[k - 1] in ";&|"):
+        if quote is None and char == "#" and (k == 0 or blanked[k - 1].isspace() or blanked[k - 1] in ";&|"):
             while k < len(text) and text[k] != "\n":
-                blanked[k] = " "
+                blanked[k] = uncommented[k] = " "
                 k += 1
             continue
         if quote is not None:
-            if char == quote:
+            if char == quote[-1]:
                 quote = None
             else:
                 blanked[k] = "_"
-                if quote == '"' and char == "\\" and k + 1 < len(text):
+                if quote in ('"', "$'") and char == "\\" and k + 1 < len(text):
                     k += 1
                     blanked[k] = "_"
         elif char in "'\"":
-            quote = char
+            quote = "$'" if char == "'" and k and text[k - 1] == "$" and blanked[k - 1] == "$" else char
         elif char == "\\" and k + 1 < len(text):
             blanked[k] = blanked[k + 1] = "_"
             k += 1
@@ -559,9 +561,22 @@ def _first_foreign_command(text: str) -> int:
         words = piece.group().split()
         if not words or words[0] in _PLAIN_PREFIX_COMMANDS:
             continue
-        if words[0] == "printf" and not any(word.startswith("-v") for word in words[1:]):
-            continue
-        if words[0] == "set" and all(_SET_OPTION_RE.fullmatch(word) for word in words[1:]):
+        if words[0] in ("printf", "set") and _plain_options(words[0], "".join(uncommented[piece.start():piece.end()])):
             continue
         return piece.start() + len(piece.group()) - len(piece.group().lstrip())
     return len(text)
+
+
+def _plain_options(name: str, piece: str) -> bool:
+    """Whether the ``printf`` or ``set`` command *piece* sets nothing, read with its quotes removed (``printf '-v'
+    'BASH_CMDS[cat]' /bin/sh`` assigns; fix round 3, FD2MF5): no expansion, ``printf`` no word that starts with a
+    dash, ``set`` only error and trace options."""
+    if "$" in piece or "`" in piece:
+        return False
+    try:
+        words = shlex.split(piece)[1:]
+    except ValueError:
+        return False
+    if name == "printf":
+        return not any(word.startswith("-") for word in words)
+    return all(_SET_OPTION_RE.fullmatch(word) for word in words)
