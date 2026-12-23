@@ -31,6 +31,7 @@ import functools
 import re
 import shlex
 
+from approval.detection.arith_code import arithmetic_fetch, marks_in_code
 from approval.detection.shell_heredoc import data_heredoc_bodies
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
@@ -402,8 +403,12 @@ class FetchSubstitutionCommandMatcher:
                 lists = _ListScan(text) if lists is None else lists
                 if not _in_array_list(lists.regions, start):
                     return _SpanMatch(start, end)
+        # Arithmetic bash evaluates outside a list (`arr[$(curl …)]=1`, `[[ $(curl …) -eq 1 ]]`; review F2N5).
+        if (fetch := arithmetic_fetch(text)) is not None:
+            return _SpanMatch(fetch, fetch + 1)
         # A carrier's quotes may stand between `=` and `(` (`eval arr="($(curl …))"`): it drops them (fix-2 F2MF1).
-        if "=(" not in text.translate(_QUOTING_CHARS):
+        # A carrier's code may also assign the fetched text or evaluate it (`eval "x=$(curl …)"`; review FN5).
+        if "=(" not in text.translate(_QUOTING_CHARS) and not _REPARSE_HINT_RE.search(text):
             return None
         lists = _ListScan(text) if lists is None else lists
         # An indexed array's subscript, and an integer array's element, is arithmetic: `a[$(cmd)]` in it runs (FN4).
@@ -450,8 +455,8 @@ def _reparsed_list_fetch(text: str, depth: int = 0):
         for code in _carried_codes(name, tuple(values)):
             lists = _ListScan(code)
             marks = [index for index, char in enumerate(code) if char == _MARK]
-            if any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks) or (
-                    depth < _MAX_REPARSE_DEPTH and _reparsed_code_lists(code, depth + 1)):
+            if any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks) or \
+                    marks_in_code(code, marks) or (depth < _MAX_REPARSE_DEPTH and _reparsed_code_lists(code, depth + 1)):
                 return _SpanMatch(start, command_end)
     return None
 
@@ -464,6 +469,8 @@ def _reparsed_code_lists(code: str, depth: int) -> bool:
 
 
 _QUOTING_CHARS = str.maketrans("", "", "\"'\\")
+# Code a carrier may assign a fetch's expanded text in, or evaluate it as arithmetic (arith_code.marks_in_code).
+_REPARSE_HINT_RE = re.compile(r"=|\(\(|\$\[|\[|(?<![\w-])let(?![\w-])")
 # A fetch's output that a shell expanded into a carrier's words: one character no shell syntax uses.
 _MARK = "\x01"
 _MAX_REPARSE_DEPTH = 4

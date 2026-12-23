@@ -210,8 +210,9 @@ _CARRIER_REPARSE = [
     (f"ssh host 'arr=($({_FETCH}))'", _ALLOW),
     (f'echo "arr=($({_FETCH}))"', _ALLOW),
     (f"bash -c 'arr=($({_FETCH}))'", _ASK),
-    (f'eval "x=$({_FETCH})"', _ALLOW),
-    (f'bash -c "x=$({_FETCH})"', _ASK),
+    # The carrier parses `x=<fetched text>` as code (`x=1; reboot`): a block since group (d) (review FN5).
+    (f'eval "x=$({_FETCH})"', _REMOTE),
+    (f'bash -c "x=$({_FETCH})"', _REMOTE),
 ]
 
 
