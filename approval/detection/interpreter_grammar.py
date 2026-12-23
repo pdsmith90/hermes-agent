@@ -687,7 +687,7 @@ class _ListScan:
         elif frame.mode == "decl":  # a name the declaration gives its attributes (fix-2 review F2SF2)
             # The name bash reads: quotes and escapes removed, a subscript dropped (`"a"`, `a[0]`; review F3SF3).
             plain = word.translate(_QUOTING_CHARS)
-            name = re.split(r"[[=]", plain, maxsplit=1)[0].rstrip("+")
+            name = re.split(r"[\[=]", plain, maxsplit=1)[0].rstrip("+")
             if frame.nameref and "=" in plain:  # `declare -n r=a`: an attribute given to r goes to a
                 self.namerefs[name] = plain.split("=", 1)[1].split("[", 1)[0]
             for attribute, names in ((frame.assoc, self.assoc_names), (frame.integer, self.integer_names)):
