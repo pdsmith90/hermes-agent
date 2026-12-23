@@ -23,6 +23,7 @@ Each splice reads as the plain form, so the floor gives the verdict that form al
 hardening of the in-process approval floor, not a security boundary.
 """
 
+import functools
 import posixpath
 import re
 import shlex
@@ -228,12 +229,19 @@ def _bash_exec_payload(args: list[str], shell: str | None = None) -> tuple[bool,
 
 def is_spliced_program(name: str) -> bool:
     """Whether a command word named *name* may need a splice from :func:`program_splice`."""
-    from approval.detection.patterns import _SHELL_NAMES, _interpreter_family
+    from approval.detection.patterns import _interpreter_family
+
+    return name in spliced_names() or _interpreter_family(name) is not None
+
+
+@functools.cache
+def spliced_names() -> frozenset:
+    """The command names :func:`program_splice` reads, the interpreters aside (they match by family)."""
+    from approval.detection.patterns import _SHELL_NAMES
     from approval.detection.wrappers import _LAUNCHER_STR_OPERAND, _STRING_LAUNCHERS
 
-    return (name in _LAUNCHER_STR_OPERAND or name in _SOURCE_WORDS or name in _FIND_WORDS or name == "env"
-            or name == "xargs" or name in _STRING_LAUNCHERS or name in _SHELL_NAMES
-            or _interpreter_family(name) is not None)
+    return frozenset({*_LAUNCHER_STR_OPERAND, *_SOURCE_WORDS, *_FIND_WORDS, "env", "xargs", *_STRING_LAUNCHERS,
+                      *_SHELL_NAMES})
 
 
 def carrier_splice(text: str, start: int, name: str):

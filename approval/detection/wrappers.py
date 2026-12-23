@@ -388,7 +388,7 @@ def launcher_payloads(command: str):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name not in ("env", "su", "runuser", "find") and name not in _STRING_LAUNCHERS:
+            if name not in LAUNCHER_NAMES:
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
@@ -414,6 +414,8 @@ def launcher_payload(name: str, tokens: list[str]) -> str | None:
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # Fork (2026-12-20): launchers that run a command string, or an argv the peel cannot reach (launcher_command).
 _STRING_LAUNCHERS = frozenset({"watch", "script", "sg", "tmux", "runuser"})
+# The command names launcher_payloads reads a command string from (the list exemption reads them too).
+LAUNCHER_NAMES = frozenset({"env", "su", "runuser", "find"}) | _STRING_LAUNCHERS
 _WATCH_VALUED = frozenset({"-n", "-q", "--interval", "--equexit"})
 _TMUX_NEW_COMMANDS = frozenset({"new-session", "new", "new-window", "neww", "split-window", "splitw", "run-shell",
                                 "run", "respawn-pane", "respawnp", "respawn-window", "respawnw"})

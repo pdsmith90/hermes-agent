@@ -29,6 +29,7 @@ command, like ``eval "$(curl …)"`` (decision 78). Heuristic hardening, not a s
 
 import functools
 import re
+import shlex
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
@@ -409,12 +410,12 @@ class FetchSubstitutionCommandMatcher:
 
 def _reparsed_list_fetch(text: str, depth: int = 0):
     """A carrier's text that a shell expands a fetch into and the carrier parses again (``eval "arr=($(curl
-    …))"``, ``ssh host "…"``, ``bash -c "…"``, ``watch "…"``): there the fetched words stand in a list of the code
-    the carrier runs, and the payload variant, which keeps the substitution, cannot tell double quotes from single
-    ones (fix review FMF1). Each carrier's words are read with quotes removed, escapes resolved and each fetch the
-    shell expands as one :data:`_MARK`, and the code is what the carrier's own reader (the one the detection
-    variants use) takes from them; a mark in a stored list matches. A carrier in that code reads the marks again
-    (``ssh host "eval '…'"``; fix-2 review F2MF1)."""
+    …))"``, ``ssh host "…"``, ``env -S "sh -c '…'"``, ``find . -exec sh -c "…" \\;``): there the fetched words stand
+    in a list of the code the carrier runs, and the payload variant, which keeps the substitution, cannot tell
+    double quotes from single ones (fix review FMF1). Each command's words are read with quotes removed, escapes
+    resolved and each fetch the shell expands as one :data:`_MARK`, and the code is what the detection variants'
+    own unwrappers take from them (:func:`_carried_codes`); a mark in a stored list matches. A carrier in that code
+    reads the marks again (``ssh host "eval '…'"``; fix-2 review F2MF1)."""
     from approval.detection.patterns import _carrier_words
     from approval.detection.stdin_programs import _command_with_procsubs
 
@@ -422,19 +423,28 @@ def _reparsed_list_fetch(text: str, depth: int = 0):
     for start, end, word in _command_words(text):
         # Naming a word deobfuscates it, which costs much on a long one; a carrier's name is in it with its quotes
         # and backslashes taken out (variants carry the ANSI-C and other expansions).
-        if not hint.search(word.translate(_QUOTING_CHARS)) or (name := _program_name(word)) not in _reparsers():
+        if not hint.search(word.translate(_QUOTING_CHARS)) or not _unwraps(name := _program_name(word)):
             continue
         command_end = _command_with_procsubs(text, start)[0]
-        values = _expanded_words(text, _carrier_words(text, end, command_end))
-        code = _carried_code(name, values) if any(_MARK in value for value in values) else None
-        if not code or _MARK not in code:
+        if text.find(_MARK, end, command_end) < 0 and not _FETCH_WORD_RE.search(text, end, command_end):
             continue
-        lists = _ListScan(code)
-        marks = [index for index, char in enumerate(code) if char == _MARK]
-        if any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks) or (
-                depth < _MAX_REPARSE_DEPTH and _reparsed_list_fetch(code, depth + 1)):
-            return _SpanMatch(start, command_end)
+        values = _expanded_words(text, _carrier_words(text, end, command_end))
+        if not any(_MARK in value for value in values):
+            continue
+        for code in _carried_codes(name, values):
+            lists = _ListScan(code)
+            marks = [index for index, char in enumerate(code) if char == _MARK]
+            if any(_in_array_list(lists.regions, mark) or _in_spans(lists.spans, mark) for mark in marks) or (
+                    depth < _MAX_REPARSE_DEPTH and _reparsed_code_lists(code, depth + 1)):
+                return _SpanMatch(start, command_end)
     return None
+
+
+@functools.lru_cache(maxsize=64)
+def _reparsed_code_lists(code: str, depth: int) -> bool:
+    """:func:`_reparsed_list_fetch` of carried code, once per text: the detection variants of one command differ
+    where a fetch stands, and its mark takes that place, so their carried code is the same."""
+    return _reparsed_list_fetch(code, depth) is not None
 
 
 _QUOTING_CHARS = str.maketrans("", "", "\"'\\")
@@ -445,37 +455,50 @@ _MAX_REPARSE_DEPTH = 4
 
 @functools.cache
 def _reparsers() -> frozenset:
-    """The carriers that parse their words again as shell code: eval, the shells' -c, ssh, su, runuser, and the
-    string launchers (watch, script, sg, tmux)."""
-    from approval.detection.patterns import _STRING_CARRIERS
-    from approval.detection.wrappers import _STRING_LAUNCHERS
+    """The command names whose words the detection variants and the remote-exec floor unwrap carried code from:
+    the payload variants' (``patterns._nested_payloads``: eval, the shells' -c, the read tools' program options),
+    launcher_payloads' (env -S, su / runuser -c, find's actions, the string launchers) and the floor's carrier
+    splice (ssh, the argv carriers, ``stdin_programs.program_splice``'s launchers). Interpreters count by family
+    (:func:`_unwraps`)."""
+    from approval.detection.patterns import _ARGV_CARRIERS, _READ_TOOL_EXEC_FLAGS, _STRING_CARRIERS
+    from approval.detection.stdin_programs import spliced_names
+    from approval.detection.wrappers import LAUNCHER_NAMES
 
-    return _STRING_CARRIERS | _STRING_LAUNCHERS
+    return _STRING_CARRIERS | _ARGV_CARRIERS.keys() | _READ_TOOL_EXEC_FLAGS.keys() | LAUNCHER_NAMES | spliced_names()
+
+
+def _unwraps(name: str) -> bool:
+    from approval.detection.patterns import _interpreter_family
+
+    return name in _reparsers() or _interpreter_family(name) is not None
 
 
 @functools.cache
 def _carrier_hint_re() -> "re.Pattern[str]":
-    return re.compile("|".join(map(re.escape, sorted(_reparsers(), key=len, reverse=True))), re.IGNORECASE)
+    from approval.detection.patterns import _INTERPRETER_NAME_RES
+
+    names = [*map(re.escape, sorted(_reparsers(), key=len, reverse=True)), *(r.pattern for _, r in _INTERPRETER_NAME_RES)]
+    return re.compile(rf"(?<![\w.-])(?:{'|'.join(names)})(?![\w-])", re.IGNORECASE)
 
 
-def _carried_code(name: str, values: list[str]) -> str | None:
-    """The code the carrier *name* parses from its argument words *values*, read by the readers the carrier
-    splice and the payload variants use."""
-    from approval.detection.patterns import _SHELL_NAMES, _ssh_carried, _su_carried
-    from approval.detection.stdin_programs import _bash_exec_payload, _eval_payload
-    from approval.detection.wrappers import launcher_command
+def _carried_codes(name: str, values: list[str]) -> list[str]:
+    """The code the detection variants' unwrappers take from the command *name* with the argument words *values*
+    (as the program receives them, marks included): the payload variants' (``patterns._nested_payloads``),
+    ``wrappers.launcher_payloads`` and the remote-exec floor's ``stdin_programs.carrier_splice``, each run on the
+    command re-quoted, so a carrier any of them unwraps is read here too (fix-3 review F3MF1). Only code that
+    holds a mark."""
+    from approval.detection.patterns import _ARGV_CARRIERS, _STRING_CARRIERS, _nested_payloads
+    from approval.detection.stdin_programs import carrier_splice, is_spliced_program
+    from approval.detection.wrappers import launcher_payloads
 
-    if name == "eval":
-        return _eval_payload(values)
-    if name == "ssh":
-        carried = _ssh_carried(values)
-        return carried[0] if carried else None
-    if name in ("su", "runuser"):
-        return _su_carried(values, name == "runuser")[0]
-    if name in _SHELL_NAMES:
-        found, payload = _bash_exec_payload(values, name)
-        return payload if found else None
-    return launcher_command(name, values)
+    command = shlex.join([name, *values])
+    codes = [payload for payload, _ in _nested_payloads(command, 0, None)]
+    codes += launcher_payloads(command)
+    # The floor's own condition for a splice (patterns._carried_command_text).
+    if name in _ARGV_CARRIERS or name in _STRING_CARRIERS or is_spliced_program(name):
+        if (splice := carrier_splice(command, 0, name)) is not None:
+            codes += [splice[2] + command[splice[1]:], splice[3]]
+    return [code for code in dict.fromkeys(codes) if code and code != command and _MARK in code]
 
 
 def _expanded_words(text: str, words: list) -> list[str]:
