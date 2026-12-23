@@ -9,6 +9,7 @@ Text computed at run time stays out of reach. Heuristic hardening, not a securit
 
 import bisect
 import itertools
+import posixpath
 import re
 
 # Programs that run their stdin as shell commands when they get no script or -c string: the shells,
@@ -313,20 +314,52 @@ class _GroupHeads:
         end = self.ends.get(first)
         if end is None:
             return False
-        if _head_reads_stdin(self.command, (first, span[1]), 1):  # the group's first stage
+        # The group's first stage, up to its closer: what follows it is read by redirected() (`(sh) < /dev/stdin`)
+        if _head_reads_stdin(self.command, (first, min(span[1], end)), 1):
             return True
         low, high = bisect.bisect_right(self.starts, first), bisect.bisect_left(self.starts, end)
         return self.counts[high] > self.counts[low]
 
 
 def _stdin_redirected(command: str, end: int) -> bool:
-    """Whether the redirections after a group's closer at *end* give the group a stdin other than the pipe."""
+    """Whether the redirections after a group's closer at *end* give the group a stdin other than the pipe. The
+    whole run is followed in order, the last one winning, with the set of fds that are the pipe: fd 0 at first,
+    then any fd copied from one of them (``3<&0``) or opened on ``/dev/stdin``, ``/dev/fd/N`` or
+    ``/proc/self/fd/N`` while N is the pipe (fix-4 review F4MF2). Only an input redirection takes fd 0 off the pipe
+    (``0>`` is left fed), and a target the shell expands, or a redirection this does not read, leaves it fed."""
+    pipe = {0}
     while redirection := _REDIRECTION_RE.match(command, end):
         fd, operator, target = redirection.groups()
-        if fd in ("", "0") and operator[0] == "<" and not (operator == "<&" and target == "0"):
-            return True
         end = redirection.end()
-    return False
+        moved = target.removesuffix("-")
+        copies = operator in ("<&", ">&") and (moved.isdigit() or target == "-")
+        if operator[0] == "&" or (operator == ">&" and not fd and not copies):  # `&>file`, `>&file`
+            fds = (1, 2)
+        else:
+            fds = (int(fd) if fd else 0 if operator[0] == "<" else 1,)
+        is_pipe = (moved.isdigit() and int(moved) in pipe) if copies else _target_is_pipe(target, pipe)
+        for number in fds:
+            if is_pipe is not False:  # the pipe, or a target that may be it
+                pipe.add(number)
+            elif number != 0 or operator[0] == "<":
+                pipe.discard(number)
+        if copies and moved.isdigit() and target.endswith("-"):  # `<&3-` moves fd 3
+            pipe.discard(int(moved))
+    return 0 not in pipe and not _UNREAD_INPUT_RE.match(command, end)
+
+
+_UNREAD_INPUT_RE = re.compile(r"\s*+\d*+<")  # a here-document, a here-string or `< <(…)`
+_PIPE_PATH_RE = re.compile(r"/+(?:dev/+stdin|dev/+fd/+(\d+)|proc/+(?:self|thread-self)/+fd/+(\d+))")
+
+
+def _target_is_pipe(target: str, pipe: set) -> bool | None:
+    """Whether a file a redirection opens is one of the *pipe* fds: None when the shell expands the word, or its
+    quotes do not close (fail closed)."""
+    word = re.sub(r"""['"\\]""", "", target)
+    if re.search(r"[$`*?\[]", word) or target.count('"') % 2 or target.count("'") % 2:
+        return None
+    path = _PIPE_PATH_RE.fullmatch(posixpath.normpath(word))
+    return path is not None and int(path[1] or path[2] or 0) in pipe
 
 
 def _group_ends(command: str) -> dict[int, int]:

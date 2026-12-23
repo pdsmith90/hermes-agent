@@ -66,3 +66,51 @@ _AWK_IFS = [
 @pytest.mark.parametrize(("command", "expected"), _AWK_IFS)
 def test_awk_ifs_split_program_is_read(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F4MF2: the redirections after a fed compound's closer are followed in order, the last one winning. /dev/stdin,
+# /dev/fd/0 and /proc/self/fd/0 reopen the pipe, `<&0` and `<&00` keep it, and an fd copied from it can put it back.
+_STDIN_IS_THE_PIPE = [
+    (_E + "{ sh; } < /dev/stdin", _HARDLINE),
+    (_E + "{ sh; } < /dev/fd/0", _HARDLINE),
+    (_E + "{ sh; } < /proc/self/fd/0", _HARDLINE),
+    (_E + '{ sh; } <"/dev/stdin"', _HARDLINE),
+    (_E + "{ sh; } 0</dev/stdin", _HARDLINE),
+    (_E + '{ sh; } 0<"/dev/stdin"', _HARDLINE),
+    (_E + "{ sh; } < /dev/stdin > out", _HARDLINE),
+    (_E + "{ sh; } < /dev/stdin 2>/dev/null", _HARDLINE),
+    (_E + "{ sh; } 3<&0 <&3", _HARDLINE),
+    (_E + "{ sh; } 9<&0 <&9", _HARDLINE),
+    (_E + "{ sh; } 3<&0 </dev/null 0<&3", _HARDLINE),
+    (_E + "{ sh; } 3>&0 <&3", _HARDLINE),
+    (_E + "{ sh; } <&00", _HARDLINE),
+    (_E + "while read x; do sh; done < /dev/stdin", _HARDLINE),
+    (_E + "while read x; do sh; done 0< /dev/fd/0", _HARDLINE),
+    (_E + "case x in x) sh;; esac < /dev/stdin", _HARDLINE),
+    (_E + "if true; then sh; fi < /dev/stdin", _HARDLINE),
+    (_E + "(sh) < /dev/stdin", _HARDLINE),
+    # a target the shell expands, or a later redirection not read here, is not known to be another file
+    (_E + '{ sh; } < "$f"', _HARDLINE),
+    (_E + "{ sh; } < /dev/std*", _HARDLINE),
+    (_E + "{ sh; } < /dev/null < <(cat)", _HARDLINE),
+    # stay as they were
+    (_E + "{ sh; } <&0", _HARDLINE),
+    (_E + "{ sh; } > out.txt", _HARDLINE),
+    (_E + "{ sh; } 2>&1", _HARDLINE),
+    (_E + "{ sh; } 1< f", _HARDLINE),
+    # bash runs nothing from the pipe in these
+    (_E + "{ sh; } < /dev/null", _ALLOW),
+    (_E + "(sh) <in.txt", _ALLOW),
+    (_E + "while read x; do sh; done < /dev/null", _ALLOW),
+    (_E + "{ sh; } < /dev/null 0</dev/stdin", _ALLOW),
+    (_E + "{ sh; } 0<&3 3<&0", _ALLOW),
+    (_E + "{ sh; } 3<&0 < /dev/null", _ALLOW),
+    (_E + "{ sh <&0; } < /dev/null", _ALLOW),
+    (_E + "{ sh < /dev/stdin; } < /dev/null", _ALLOW),
+    (_E + "{ sh; } <&-", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _STDIN_IS_THE_PIPE)
+def test_a_redirection_back_to_the_pipe_still_feeds(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
