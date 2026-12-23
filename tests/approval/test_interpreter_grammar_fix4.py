@@ -156,3 +156,28 @@ _CASE_PATTERNS = [
 @pytest.mark.parametrize(("command", "expected"), _CASE_PATTERNS)
 def test_a_case_pattern_is_no_command_position(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F3N1: a stdin redirection after a fed compound's closer replaces the pipe; nothing in the compound reads it.
+_REDIRECTED_COMPOUNDS = [
+    (_E + "while read x; do sh; done < /dev/null", _ALLOW),
+    (_E + "if true; then sh; fi < /dev/null", _ALLOW),
+    (_E + "while read x; do sh; done 0</dev/null", _ALLOW),
+    (_E + "while read x; do sh; done </dev/null >out", _ALLOW),
+    (_E + "{ sh; } 0</dev/null", _ALLOW),
+    (_E + "{ sh; } < /dev/null", _ALLOW),
+    (_E + "case x in x) sh ;; esac < /dev/null", _ALLOW),
+    (_E + "{ sh; } <&-", _ALLOW),
+    (_E + "until false; do sh; break; done 2>/dev/null </dev/null", _ALLOW),
+    (_E + "( sh ) < /dev/null", _ALLOW),
+    (_E + "{ sh; } >/dev/null", _HARDLINE),
+    (_E + "{ sh; } 1</dev/null", _HARDLINE),
+    (_E + "{ sh; } <&0", _HARDLINE),
+    (_E + "{ sh; } 2>&1", _HARDLINE),
+    (_E + "while read x; do sh; done | cat", _HARDLINE),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _REDIRECTED_COMPOUNDS)
+def test_a_redirected_compound_is_not_fed(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

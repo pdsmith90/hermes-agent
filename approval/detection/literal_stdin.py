@@ -254,11 +254,12 @@ def literal_stdin_programs(command: str):
     for (left, right), (_, right_span) in zip(itertools.pairwise(stages), itertools.pairwise(spans)):
         if left is None or right is None or not _PRINTER_RE.search(left) or _expands(left):
             continue
-        if not (_MAY_FEED_SHELL_RE.search(right) and reads_stdin_stage(right)):
-            if not _GROUP_OPEN_RE.match(right):
-                continue
+        if opens := _GROUP_OPEN_RE.match(right):
             groups = _GroupHeads(command, spans) if groups is None else groups
-            if not groups.feeds(right_span):
+            if groups.redirected(right_span):
+                continue
+        if not (_MAY_FEED_SHELL_RE.search(right) and reads_stdin_stage(right)):
+            if not opens or not groups.feeds(right_span):
                 continue
         if text := _printed(argv(left)):
             yield text
@@ -279,6 +280,9 @@ _GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac|if|fi|for|select|while|until|do
 _LEADER_RE = re.compile(r"(?:then|else|elif|do|time|!)(?=[\s;&|()]|\Z)")
 _IN_RE = re.compile(r"in(?=[\s;&|()]|\Z)")
 _ESAC_RE = re.compile(r"esac(?=[\s;&|()]|\Z)")
+# One redirection after a group's closer, and whether it replaces the group's stdin: `< file`, `0<file`, `<> f`,
+# `0<&3`, `<&-` (fix-3 review F3N1). A here-document, a here-string and `< <(…)` are left fed (read elsewhere).
+_REDIRECTION_RE = re.compile(r"\s*+(\d*+)(&>>?|>>?\|?|>&|<&|<>|<(?![<(]))\s*+([^\s;&|()<>]++)")
 
 
 class _GroupHeads:
@@ -297,6 +301,11 @@ class _GroupHeads:
                 reads.append(_head_reads_stdin(command, span, 1))
         self.counts = list(itertools.accumulate(reads, initial=0))
 
+    def redirected(self, span: tuple[int, int]) -> bool:
+        """Whether redirections after the closer of the group at *span* give it a stdin other than the pipe."""
+        end = self.ends.get(len(self.command) - len(self.command[span[0]:].lstrip()))
+        return end is not None and _stdin_redirected(self.command, end)
+
     def feeds(self, span: tuple[int, int]) -> bool:
         if not _GROUP_OPEN_RE.match(self.command, span[0]):
             return False
@@ -308,6 +317,16 @@ class _GroupHeads:
             return True
         low, high = bisect.bisect_right(self.starts, first), bisect.bisect_left(self.starts, end)
         return self.counts[high] > self.counts[low]
+
+
+def _stdin_redirected(command: str, end: int) -> bool:
+    """Whether the redirections after a group's closer at *end* give the group a stdin other than the pipe."""
+    while redirection := _REDIRECTION_RE.match(command, end):
+        fd, operator, target = redirection.groups()
+        if fd in ("", "0") and operator[0] == "<" and not (operator == "<&" and target == "0"):
+            return True
+        end = redirection.end()
+    return False
 
 
 def _group_ends(command: str) -> dict[int, int]:
