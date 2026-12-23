@@ -5,6 +5,7 @@ Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict
 import pytest
 
 from approval import gate
+from approval.detection import interpreter_grammar
 from approval.detection.patterns import detect_hardline_command, detect_remote_exec_command
 
 _CRON = {"HERMES_CRON_SESSION": "1"}
@@ -79,3 +80,42 @@ _LAUNCHER_CODE = [
 @pytest.mark.parametrize(("command", "expected"), _LAUNCHER_CODE)
 def test_a_launcher_reparses_the_fetched_list(command, expected, monkeypatch):
     assert _reading(command, monkeypatch) == expected
+
+
+# F3SF1: the awk rule reads the program awk receives. A detection variant that drops the backslashes inside single
+# quotes reads `/\/$/` as `//$/`; the argv split from the command as written decides instead.
+_AWK_WRITTEN = [
+    ("awk '{ sub(/\\/$/, \"\", $1); printf \"%s/ | %s\\n\", $1, $2 }' f.txt", _ALLOW),
+    ("awk '{ sub(/\\/$/, \"\"); print $0 \"/\" \" | \" NR }' f.txt", _ALLOW),
+    ("awk '{ gsub(/\\/$/, \"\"); print $1 \"/ | \" $2 }' f.txt", _ALLOW),
+    ("du -sh */ | awk '{ sub(/\\/$/, \"\", $2); print $2 \"/ | \" $1 }'", _ALLOW),
+    ("ls -d */ | awk '{ sub(/\\/$/, \"\"); print \"| \" $0 \"/ |\" }'", _ALLOW),
+    ("awk '{ gsub(/\\/+/, \"/\"); print $0 \" | ok\" }' f.txt", _ALLOW),
+    ("awk '{ gsub(/\\/$/, \"\"); print $0 \"/ | ok\" }' f.txt", _ALLOW),
+    ("awk '{ sub(/\\/$/, \"\") } 1' f.txt", _ALLOW),
+    ("df -h | awk '$6 ~ /^\\/mnt\\// { print $6 \" | \" $5 }'", _ALLOW),
+    ("awk '{ if (x) /\"/; n = (a) / 2; system(\"reboot\"); m = 4 / 2 }' f.txt", _ASK),
+    ("awk '{ if (x) /\"/; i++ / 2; system(\"reboot\"); m = 4 / 2 }' f.txt", _ASK),
+    ("awk '{ if (x) /\"/; print (a) / 2; print | \"sh\"; m = 4 / 2 }' f.txt", _ASK),
+    ("awk 'BEGIN { x = a \\\n/ 2; system(\"reboot\"); y = 4 / 2 }'", _ASK),
+    ("awk '{ print /\"/; system(\"reboot\") }' f.txt", _ASK),
+    ("awk '{ print $/\"/; system(\"reboot\") }' f.txt", _ASK),
+    ("awk '{ print $/\"/; print | \"sh\" }' f.txt", _ASK),
+    ("awk 'BEGIN { if (/[[:alpha:]/]\"/) x = 1; system(\"reboot\"); y = \"x\" }'", _ASK),
+    ("awk '{ sub(/\\/$/, \"\"); system(\"reboot\") }' f.txt", _ASK),
+    ("awk \"BEGIN { system(\\\"reboot\\\") }\"", _ASK),
+    ("awk $'BEGIN { system(\"reboot\") }'", _ASK),
+    ("a\\wk 'BEGIN { system(\"reboot\") }'", _ASK),
+    ("awk 'BEGIN { sys''tem(\"reboot\") }'", _ASK),
+    ("awk 'BEGIN{system(\"reboot\")}' | awk '{ sub(/\\/$/, \"\"); print $1 \"/ | \" $2 }'", _ASK),
+    ("awk '{ sub(/\\/$/, \"\"); print $1 \"/ | \" $2 }' f | awk 'BEGIN{system(\"reboot\")}'", _ASK),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _AWK_WRITTEN)
+def test_awk_reads_the_program_as_written(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected
+
+
+def test_awk_line_continuation_joins_the_lines():
+    assert interpreter_grammar.awk_runs_command(['BEGIN { x = a \\\n/ 2; system("reboot"); y = 4 / 2 }'])

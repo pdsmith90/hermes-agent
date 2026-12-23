@@ -784,9 +784,45 @@ def awk_programs(args: list[str]) -> list[str]:
     return programs
 
 
-def awk_runs_command(args: list[str]) -> bool:
-    """Whether an awk argv's program calls system() or pipes to or from a command."""
-    return any(_AWK_COMMAND_RE.search(_awk_code(program)) for program in awk_programs(args))
+def awk_runs_command(args: list[str], texts: tuple[str, str] | None = None) -> bool:
+    """Whether an awk argv's program calls system() or pipes to or from a command. *texts*, when given, is
+    ``(variant, source)``: the detection variant *args* were split from and the command as written. The variant
+    may have dropped the backslashes inside single quotes (``/\\/$/`` read as ``//$/``; fix-3 review F3SF1), so
+    when both hold the same awk commands, the argv awk receives at *args*' place in *source* decides; otherwise
+    *args* do."""
+    argvs = _written_awk_argvs(args, *texts) if texts else None
+    return any(_AWK_COMMAND_RE.search(_awk_code(program)) for argv in argvs or (args,) for program in awk_programs(argv))
+
+
+def _written_awk_argvs(args: list[str], variant: str, source: str) -> list | None:
+    read, written = _awk_argvs(variant, False), _awk_argvs(source, True)
+    if read is None or written is None or len(read) != len(written):
+        return None
+    return [argv for argv, seen in zip(written, read) if seen == args] or None
+
+
+@functools.lru_cache(maxsize=8)
+def _awk_argvs(text: str, written: bool) -> tuple | None:
+    """The argv of each awk command of *text*, walked as ``patterns._execution_flag_findings`` walks a command;
+    None when it has none, or one does not split. *written* text is first read as the shell reads it: ANSI-C
+    quotes expanded, NUL bytes dropped, line continuations outside single quotes joined."""
+    from approval.detection.patterns import (
+        _deobfuscate_shell_word_for_detection, _fold_line_continuations, _iter_shell_command_word_spans,
+        _iter_top_level_shell_segments, _shell_segment_tokens, expand_ansi_c_quotes)
+
+    if "awk" not in text.lower():
+        return None
+    if written:
+        text = _fold_line_continuations(expand_ansi_c_quotes(text).replace("\x00", ""))
+    argvs = []
+    for segment in _iter_top_level_shell_segments(text):
+        for start, _, word in _iter_shell_command_word_spans(segment):
+            if _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in AWK_NAMES:
+                tokens = _shell_segment_tokens(segment, start)
+                if not tokens:
+                    return None
+                argvs.append(tokens[1:])
+    return tuple(argvs) or None
 
 
 def _awk_code(program: str) -> str:
@@ -813,6 +849,9 @@ def _awk_code(program: str) -> str:
         if char == "#":
             end = program.find("\n", index)
             index = size if end < 0 else end
+            continue
+        if char == "\\" and program.startswith(("\n", "\r\n"), index + 1):  # a continuation joins the lines
+            index += 2 if program[index + 1] == "\n" else 3
             continue
         if char == "/":
             opens = _awk_slash_opens(out, closed_header)

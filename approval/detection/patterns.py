@@ -1444,8 +1444,8 @@ def _powershell_command_payload(args: list[str]) -> str | None:
     return None
 
 
-def _execution_flag_findings(command: str):
-    """Yield scoped execution mechanisms and any executable payloads."""
+def _execution_flag_findings(command: str, source: str | None = None):
+    """Yield scoped execution mechanisms and any executable payloads; *source* is the command awk is read from."""
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             executable = _deobfuscate_shell_word_for_detection(word)
@@ -1469,7 +1469,7 @@ def _execution_flag_findings(command: str):
                     found, payload = _bash_exec_payload(args, executable_name)
                     if found:
                         yield ("shell command via -c/-lc flag", payload)
-                if executable_name in AWK_NAMES and awk_runs_command(args):  # fork (2026-12-22)
+                if executable_name in AWK_NAMES and awk_runs_command(args, source and (command, source)):  # fork
                     yield (AWK_SYSTEM_DESCRIPTION, None)
                 if executable_name in _READ_TOOL_EXEC_FLAGS:
                     finding = _read_tool_exec_flag(executable_name, args)
@@ -2019,7 +2019,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
     normalized = _normalize_command_for_detection(command)
-    for description, _ in _execution_flag_findings(normalized):
+    for description, _ in _execution_flag_findings(normalized, command):  # awk reads the raw argv (F3SF1)
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
