@@ -13,6 +13,7 @@ Masked bodies keep their newline count (re.MULTILINE)."""
 
 from __future__ import annotations
 
+import bisect
 import re
 
 # Non-shell interpreters whose quoted heredoc bodies are data for THAT interpreter; optional
@@ -364,27 +365,67 @@ def mask_heredoc_bodies_for_shell_scan(command: str, *, code_consumers: bool) ->
 # no option of theirs runs a command (`sort --compress-program` does, so sort is not here).
 _DATA_OWNER_RE = re.compile(
     _CONSUMER_PREFIX + r"(?:cat|tee|grep|egrep|fgrep|head|tail|wc|uniq|cut|tr|nl)(?=\s|$)", re.IGNORECASE)
-_WRITE_TARGET_RE = re.compile(r"(?<![<>&\d])\d*>>?\|?\s*([^\s;&|<>]+)")
+# Every redirection of the owner (fix round 1 DMF3 (a)): an fd copy (`>&3`, `>&FILE`), `<>` and a here-string keep
+# the body visible; a heredoc's own `<<` and an input file pass; a write needs a plain data file.
+_REDIRECTION_RE = re.compile(r"(&|\d*)(<<<|<<-?|<>|<&|>&|>>|>\||>|<)\s*([^\s;&|<>()]*)")
 _TEE_ARGS_RE = re.compile(r"(?<![\w./-])tee((?:\s+[^\s;&|<>]+)*)")
+_PLAIN_PATH_RE = re.compile(r"[\w./~+,-]+")
 # A written file that something runs later without this command naming it: a script, a shell's startup file, a
-# dotfile, a program or service directory (`cat >> ~/.bashrc <<'EOF'` stores code).
+# dotfile, a program, hook or service directory (`cat >> ~/.bashrc <<'EOF'` stores code), and a path that is no
+# file (`/dev/stdout`, `/dev/fd/3`, `/proc/self/fd/3`; `/dev/null` and bash's `/dev/tcp/…` pass).
 _CODE_FILE_RE = re.compile(
     r"\.(?:sh|bash|zsh|ksh|fish|py|pl|rb|js|mjs|ts|php|lua|r|ps1|service|timer)$|(?:rc|profile|login|logout|environment)$"
-    r"|(?:^|/)\.[^/]*$|\$|cron|systemd|/bin/|/etc/|autostart", re.IGNORECASE)
+    r"|(?:^|/)\.[^/]*$|\$|cron|systemd|/bin/|/etc/|autostart"
+    r"|(?:^|/)(?:hooks|\.husky|\.githooks|s?bin|scripts)/|(?:^|/)(?:pre|post)-[\w-]+$"
+    r"|(?:^|/)(?:commit-msg|prepare-commit-msg|applypatch-msg|update|fsmonitor-watchman|push-to-checkout"
+    r"|reference-transaction|sendemail-validate)$|^/(?:proc|sys)/|^/dev/(?!null$|tcp/|udp/)", re.IGNORECASE)
+# Text before the owner that may read the body or redirect its output (DMF3 (b)): a redirection (`exec > >(sh)`, a
+# fifo's reader), a group, a subshell, a function, a substitution left open, a background job, and the builtins that
+# change what runs later or where (`trap`, `cd`, a compound command around the owner).
+_PREFIX_SYNTAX = ("<", ">", "(", ")", "{", "}", "`")
+_PREFIX_WORD_RE = re.compile(
+    r"(?<![\w./-])(?:exec|eval|trap|source|mkfifo|mknod|coproc|function|alias|ln|cd|pushd|popd|if|then|else|elif|fi"
+    r"|for|while|until|do|done|case|esac|select)(?![\w./-])|(?<![^;&|\n])\s*\.(?=\s)|(?<![&>])&(?![&>])")
+# Later text that may reach a written file without naming it (DMF3 (d)): a glob, a variable, braces, and the
+# programs that walk, copy or source files. Quotes and escapes are removed before the name check (`sh a"."txt`).
+_LATER_SYNTAX = ("*", "?", "[", "$", "`", "{", "}")
+_DEQUOTE = str.maketrans("", "", "'\"\\")
+_LATER_WORD_RE = re.compile(
+    r"(?<![\w./-])(?:xargs|find|parallel|run-parts|cp|mv|rsync|install|ln|tar|source|eval|exec)(?![\w./-])"
+    r"|(?<![^;&|\n])\s*\.(?=\s)")
+
+
+def _write_targets(owner: str) -> list[str] | None:
+    """The files the owner's redirections and tee's arguments write, or None when one is no plain data file."""
+    targets = []
+    for match in _REDIRECTION_RE.finditer(_mask_simple_quotes(owner)):
+        fd, operator, word = match.groups()
+        if operator in ("<<", "<<-", "<"):
+            continue
+        if operator in ("<<<", "<>", "<&", ">&") or (fd == "&" and operator not in (">", ">>")):
+            return None
+        targets.append(word)
+    targets += [word for match in _TEE_ARGS_RE.finditer(owner) for word in match.group(1).split()
+                if not word.startswith("-")]
+    if not all(_PLAIN_PATH_RE.fullmatch(target) and not _CODE_FILE_RE.search(target) for target in targets):
+        return None
+    return targets
 
 
 def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
     """``(start, end, quoted)`` of each heredoc body (terminator line included) that a program which runs no code
-    reads (:data:`_DATA_OWNER_RE`, behind value-only wrappers), whose output goes only to text filters or a file,
-    and whose written files no later text names (``cat > job.sh <<'EOF' … EOF`` then ``bash job.sh`` stays code).
-    An unquoted body still expands its substitutions here; the caller decides what that means. Empty past an
-    unparsable or unterminated heredoc."""
-    bodies: list[tuple[int, int, bool]] = []
+    reads (:data:`_DATA_OWNER_RE`, behind value-only wrappers), whose output goes only to text filters or a plain
+    data file, when nothing before the owner can read the body or redirect it (:data:`_PREFIX_WORD_RE`) and no
+    other text names or may reach a written file (``cat > job.sh <<'EOF' … EOF`` then ``bash job.sh`` stays code;
+    fix round 1 DMF3). An unquoted body still expands its substitutions here; the caller decides what that means.
+    Empty past an unparsable or unterminated heredoc."""
+    # Pass 1: each heredoc line's (owner, end of its last body, bodies, write targets or None when it is no data unit).
+    units: list[tuple[int, int, list[tuple[int, int, bool]], list[str] | None]] = []
     command_start = 0 if "<<" in command else len(command)
     while command_start < len(command):
-        command_end, specs, unknown_operator, operators, _owner = _scan_heredoc_command_unit(command, command_start)
+        command_end, specs, unknown_operator, operators, owner = _scan_heredoc_command_unit(command, command_start)
         if unknown_operator:
-            return bodies
+            break
         if not specs:
             command_start = command_end + 1
             continue
@@ -392,21 +433,62 @@ def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
         for delimiter, strip_tabs, quoted, _opener in specs:
             close_end = _find_heredoc_close(command, body_cursor, delimiter, strip_tabs, joins_continuations=not quoted)
             if close_end is None:
-                return bodies
+                break
             unit.append((body_cursor, close_end, quoted))
             body_cursor = close_end
-        opener = command[command_start:command_end]
-        masked = _mask_simple_quotes(opener)
-        if not any(marker in masked for marker in ("$(", "`", "<(", ">(", "(", ")", "{", "}")) and \
-                _heredoc_feeds_only_inert_owner(command, command_start, command_end, specs[0][3], operators,
-                                                _DATA_OWNER_RE):
-            targets = [match.group(1) for match in _WRITE_TARGET_RE.finditer(opener)]
-            targets += [word for match in _TEE_ARGS_RE.finditer(opener) for word in match.group(1).split()
-                        if not word.startswith("-")]
-            later = command[body_cursor:]
-            names = [target.strip("'\"").rpartition("/")[2] for target in targets]
-            if not any(_CODE_FILE_RE.search(target.strip("'\"")) for target in targets) and (not later.strip() or not any(
-                    "$" in name or not name or name in later for name in names)):
-                bodies.extend(unit)
+        if len(unit) < len(specs):
+            break
+        masked = _mask_simple_quotes(command[command_start:command_end])
+        targets = _write_targets(command[owner:command_end]) if not any(
+            marker in masked for marker in ("$(", "`", "<(", ">(", "(", ")", "{", "}")) and \
+            _heredoc_feeds_only_inert_owner(command, command_start, command_end, specs[0][3], operators,
+                                            _DATA_OWNER_RE) else None
+        units.append((owner, body_cursor, unit, targets))
         command_start = body_cursor
-    return bodies
+    # Pass 2: the units whose checks hold when every other accepted unit with only quoted bodies reads as a line break
+    # from its owner on (literal text a data program writes to a file nothing runs: several notes in one command).
+    # Start from every candidate and drop the failing ones until none fails; a chain still dropping after a few
+    # rounds keeps every body code.
+    inert = [targets is not None and all(quoted for _s, _e, quoted in unit) for _o, _c, unit, targets in units]
+    accepted = {k for k, (_o, _c, _u, targets) in enumerate(units) if targets is not None}
+    for _round in range(4):
+        kept = _data_units_holding(command, units, accepted, {k for k in accepted if inert[k]})
+        if kept == accepted:
+            return [body for k, (_o, _c, unit, _t) in enumerate(units) if k in accepted for body in unit]
+        accepted = kept
+    return []
+
+
+def _data_units_holding(command: str, units: list, candidates: set[int], blank: set[int]) -> set[int]:
+    """The *candidates* before whose owner nothing can read or redirect the body and after whose bodies nothing may
+    reach a file they write, with the units in *blank* read as a line break from their owner to their last body
+    (one text for every unit: a unit's own span lies between the text before it and the text after it)."""
+    parts, cursor, length, spans = [], 0, 0, []  # spans: each unit's (owner, end of bodies) in the blanked text
+    for k, (owner, body_cursor, _unit, _targets) in enumerate(units):
+        gap, piece = command[cursor:owner], "\n" if k in blank else command[owner:body_cursor]
+        parts += [gap, piece]
+        spans.append((length + len(gap), length + len(gap) + len(piece)))
+        length, cursor = spans[-1][1], body_cursor
+    text = "".join(parts) + command[cursor:]
+    hits = [index for index in (text.find(marker) for marker in _PREFIX_SYNTAX) if index >= 0]
+    if match := _PREFIX_WORD_RE.search(text):
+        hits.append(match.start())
+    prefix_hit = min(hits, default=len(text))
+    dequoted = text.translate(_DEQUOTE)  # `sh a"."txt` names a.txt
+    quotes = [index for index, char in enumerate(text) if char in "'\"\\"]
+    later_hit = max([dequoted.rfind(marker) for marker in _LATER_SYNTAX]
+                    + [match.start() for match in _LATER_WORD_RE.finditer(dequoted)][-1:])
+    kept = set()
+    for k in candidates:
+        owner, body_end = spans[k]
+        targets = units[k][3]
+        if prefix_hit < owner:
+            continue
+        if targets:
+            before, after = owner - bisect.bisect_left(quotes, owner), body_end - bisect.bisect_left(quotes, body_end)
+            if later_hit >= after or any(not name or dequoted.find(name, 0, before) >= 0
+                                         or dequoted.find(name, after) >= 0
+                                         for name in (target.rpartition("/")[2] for target in targets)):
+                continue
+        kept.add(k)
+    return kept
