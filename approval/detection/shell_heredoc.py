@@ -450,11 +450,11 @@ def names_unreached(text: str, start: int, end: int, names: list[str]) -> bool:
     """Whether nothing outside ``text[start:end]`` names one of the file *names* or may reach a file without naming
     it (a glob, a variable, braces, a walker such as ``xargs`` or ``source``): the later-text rule of
     :func:`_data_units_holding`, for a file a body line's fetch writes (fix round 2, FDMF5). A name counts where it
-    starts a word or a path part (``sh /tmp/a``, ``sh i.sh.1``)."""
+    starts a word or a path part and ends a word (``sh /tmp/a``, ``sh i.sh.1``, not ``echo all``)."""
     other = (text[:start] + "\n" + text[end:]).translate(_DEQUOTE)
     if any(marker in other for marker in _LATER_SYNTAX) or _LATER_WORD_RE.search(other):
         return False
-    return all(name and not re.search(rf"(?<![\w.-]){re.escape(name)}", other) for name in names)
+    return all(name and not re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", other) for name in names)
 
 
 def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
@@ -543,10 +543,15 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
 def _first_foreign_command(text: str) -> int:
     """Where the first command of *text* starts whose name is not in :data:`_PLAIN_PREFIX_COMMANDS` (``printf``
     without ``-v`` and ``set`` with error and trace options count too), or the end of *text*. Quoted text and an
-    escaped character split nothing."""
+    escaped character split nothing, and a comment is no command."""
     blanked, k, quote = list(text), 0, None
     while k < len(text):
         char = text[k]
+        if quote is None and char == "#" and (k == 0 or text[k - 1].isspace() or text[k - 1] in ";&|"):
+            while k < len(text) and text[k] != "\n":
+                blanked[k] = " "
+                k += 1
+            continue
         if quote is not None:
             if char == quote:
                 quote = None
