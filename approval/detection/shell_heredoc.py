@@ -25,12 +25,12 @@ import re
 # Wrappers that run their argument tail and take only numeric/flag operands, so no option can
 # smuggle in a command string (unlike ``env -S`` / ``su -c`` / ``sudo -s``): ``timeout 600 python3``
 # still hands the heredoc to python3. A subset of lifecycle_guard's ``_TRANSPARENT_COMMAND_PREFIXES``.
-_VALUE_ONLY_WRAPPERS = (
-    r"(?:(?:[A-Za-z0-9_./-]+/)?(?:"
+_VALUE_ONLY_WRAPPER_NAMES = (
     r"timeout(?:\s+(?:-[sk]\s*[\w.]+|--(?:signal|kill-after)=[\w.]+|--?[a-z][-a-z]*))*"
     r"\s+\d+(?:\.\d+)?[smhd]?"
     r"|nice(?:\s+-n\s*-?\d+|\s+-\d+)?|nohup|stdbuf(?:\s+-[ioe]\s*[0-9LKMG]+)*"
-    r"|ionice(?:\s+-[cn]\s*\d+)*)\s+)*")
+    r"|ionice(?:\s+-[cn]\s*\d+)*")
+_VALUE_ONLY_WRAPPERS = rf"(?:(?:[A-Za-z0-9_./-]+/)?(?:{_VALUE_ONLY_WRAPPER_NAMES})\s+)*"
 _CONSUMER_PREFIX = (r"^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:env\s+)?" + _VALUE_ONLY_WRAPPERS
                     + r"(?:[A-Za-z0-9_./-]+/)?")
 _INERT_HEREDOC_CONSUMER_RE = re.compile(
@@ -362,9 +362,13 @@ def mask_heredoc_bodies_for_shell_scan(command: str, *, code_consumers: bool) ->
 
 
 # Programs that print, count or store a heredoc body and run nothing in it (hardening round 3 group (d), item 5):
-# no option of theirs runs a command (`sort --compress-program` does, so sort is not here).
+# no option of theirs runs a command (`sort --compress-program` does, so sort is not here). The program and its
+# wrappers are named bare or in /bin or /usr/bin, and no assignment comes first: `./cat` is whatever that file is,
+# and `PATH=/tmp/x cat` runs /tmp/x/cat (fix round 2, FDMF4 (c)).
+_SYSTEM_DIR = r"(?:(?:/usr)?/bin/)?"
 _DATA_OWNER_RE = re.compile(
-    _CONSUMER_PREFIX + r"(?:cat|tee|grep|egrep|fgrep|head|tail|wc|uniq|cut|tr|nl)(?=\s|$)", re.IGNORECASE)
+    rf"^\s*(?:env\s+)?(?:{_SYSTEM_DIR}(?:{_VALUE_ONLY_WRAPPER_NAMES})\s+)*{_SYSTEM_DIR}"
+    r"(?:cat|tee|grep|egrep|fgrep|head|tail|wc|uniq|cut|tr|nl)(?=\s|$)")
 # Every redirection of the owner (fix round 1 DMF3 (a)): an fd copy (`>&3`, `>&FILE`), `<>` and a here-string keep
 # the body visible; a heredoc's own `<<` and an input file pass; a write needs a plain data file.
 _REDIRECTION_RE = re.compile(r"(&|\d*)(<<<|<<-?|<>|<&|>&|>>|>\||>|<)\s*([^\s;&|<>()]*)")
@@ -372,10 +376,13 @@ _TEE_ARGS_RE = re.compile(r"(?<![\w./-])tee((?:\s+[^\s;&|<>]+)*)")
 _PLAIN_PATH_RE = re.compile(r"[\w./~+,-]+")
 # A written file that something runs later without this command naming it: a script, a shell's startup file, a
 # dotfile, a program, hook or service directory (`cat >> ~/.bashrc <<'EOF'` stores code), and a path that is no
-# file (`/dev/stdout`, `/dev/fd/3`, `/proc/self/fd/3`; `/dev/null` and bash's `/dev/tcp/…` pass).
+# file (`/dev/stdout`, `/dev/fd/3`, `/proc/self/fd/3`; `/dev/null` and bash's `/dev/tcp/…` pass). A `*.d/` directory
+# and a completion directory hold files a shell sources (`~/.bashrc.d/*`, bash-completion's per-command files; fix
+# round 2, FDMF4 (b)).
 _CODE_FILE_RE = re.compile(
     r"\.(?:sh|bash|zsh|ksh|fish|py|pl|rb|js|mjs|ts|php|lua|r|ps1|service|timer)$|(?:rc|profile|login|logout|environment)$"
     r"|(?:^|/)\.[^/]*$|\$|cron|systemd|/bin/|/etc/|autostart"
+    r"|(?:^|/)[^/]*\.d/|(?:^|/)(?:bash-completion|bash_completion|completions|site-functions|\.zfunc)/"
     r"|(?:^|/)(?:hooks|\.husky|\.githooks|s?bin|scripts)/|(?:^|/)(?:pre|post)-[\w-]+$"
     r"|(?:^|/)(?:commit-msg|prepare-commit-msg|applypatch-msg|update|fsmonitor-watchman|push-to-checkout"
     r"|reference-transaction|sendemail-validate)$|^/(?:proc|sys)/|^/dev/(?!null$|tcp/|udp/)", re.IGNORECASE)
@@ -383,6 +390,12 @@ _CODE_FILE_RE = re.compile(
 # fifo's reader), a group, a subshell, a function, a substitution left open, a background job, and the builtins that
 # change what runs later or where (`trap`, `cd`, a compound command around the owner).
 _PREFIX_SYNTAX = ("<", ">", "(", ")", "{", "}", "`")
+# The only commands that may come before a data owner (fix round 2, FDMF4 (a)): they print, make or remove files
+# and start nothing later. Any other (`at`, `tmux new -d`, `systemd-run`, `setsid -f`, `hash -p /bin/sh cat`, an
+# assignment such as `PATH=/tmp/x`, `printf -v`) may run a written file later or change what the owner runs.
+_PLAIN_PREFIX_COMMANDS = frozenset({"mkdir", "echo", "touch", "rm", "ls", "true", ":"})
+_SET_OPTION_RE = re.compile(r"[-+][euxo]+|pipefail|errexit|nounset|xtrace")
+_COMMAND_PIECE_RE = re.compile(r"[^;&|\n]+")
 _PREFIX_WORD_RE = re.compile(
     r"(?<![\w./-])(?:exec|eval|trap|source|mkfifo|mknod|coproc|function|alias|ln|cd|pushd|popd|if|then|else|elif|fi"
     r"|for|while|until|do|done|case|esac|select)(?![\w./-])|(?<![^;&|\n])\s*\.(?=\s)|(?<![&>])&(?![&>])")
@@ -488,6 +501,7 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
     hits = [index for index in (text.find(marker) for marker in _PREFIX_SYNTAX) if index >= 0]
     if match := _PREFIX_WORD_RE.search(text):
         hits.append(match.start())
+    hits.append(_first_foreign_command(text))
     prefix_hit = min(hits, default=len(text))
     dequoted = text.translate(_DEQUOTE)  # `sh a"."txt` names a.txt
     quotes = [index for index, char in enumerate(text) if char in "'\"\\"]
@@ -507,3 +521,36 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
                 continue
         kept.add(k)
     return kept
+
+
+def _first_foreign_command(text: str) -> int:
+    """Where the first command of *text* starts whose name is not in :data:`_PLAIN_PREFIX_COMMANDS` (``printf``
+    without ``-v`` and ``set`` with error and trace options count too), or the end of *text*. Quoted text and an
+    escaped character split nothing."""
+    blanked, k, quote = list(text), 0, None
+    while k < len(text):
+        char = text[k]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                blanked[k] = "_"
+                if quote == '"' and char == "\\" and k + 1 < len(text):
+                    k += 1
+                    blanked[k] = "_"
+        elif char in "'\"":
+            quote = char
+        elif char == "\\" and k + 1 < len(text):
+            blanked[k] = blanked[k + 1] = "_"
+            k += 1
+        k += 1
+    for piece in _COMMAND_PIECE_RE.finditer("".join(blanked)):
+        words = piece.group().split()
+        if not words or words[0] in _PLAIN_PREFIX_COMMANDS:
+            continue
+        if words[0] == "printf" and not any(word.startswith("-v") for word in words[1:]):
+            continue
+        if words[0] == "set" and all(_SET_OPTION_RE.fullmatch(word) for word in words[1:]):
+            continue
+        return piece.start() + len(piece.group()) - len(piece.group().lstrip())
+    return len(text)
