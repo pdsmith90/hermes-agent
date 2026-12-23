@@ -19,6 +19,7 @@ import shlex
 
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
+from approval.detection.variant_case import original_case
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -37,14 +38,15 @@ def arithmetic_fetch(text: str) -> int | None:
         return None
     spans = arithmetic_spans(text)
     # A program the reading trusts may be redefined first (`curl() { …; }`, `hash -p /bin/sh wc`), and a relative
-    # output path follows a `cd` (fix round 2, FDMF6 (a), (d)).
-    dequoted = text.translate(_DEQUOTE)
-    trusted = not _SHADOWS_RE.search(dequoted)
+    # output path follows a `cd` (fix round 2, FDMF6 (a), (d)). Its name is read in the case the command spells it
+    # too (`WC -l`, `CURL`: other programs; fix round 3, FD2L1).
+    dequoted, cased = text.translate(_DEQUOTE), original_case(text)
+    trusted = cased is not None and not _SHADOWS_RE.search(dequoted)
     relative = not _CHANGES_DIRECTORY_RE.search(dequoted)
     return next((fetch for fetch, end in _fetch_starts(text, 0, len(text))
                  if any(opened <= fetch < closed for opened, closed in spans)
                  and not (trusted and text.startswith("$(", fetch)
-                          and numeric_output(text[fetch + 2:end - 1], relative))), None)
+                          and all(numeric_output(t[fetch + 2:end - 1], relative) for t in (text, cased)))), None)
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:

@@ -35,6 +35,7 @@ from approval.detection.arith_code import arithmetic_fetch, fetch_outputs, marks
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
     data_heredoc_bodies, names_unreached, one_command_substitution, substitution_body)
+from approval.detection.variant_case import original_case
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
@@ -396,12 +397,15 @@ class FetchSubstitutionCommandMatcher:
     def search(self, text: str):
         if not _FETCH_WORD_RE.search(text):
             return None
-        lists, data_bodies = None, None
+        # A data heredoc holds in the lowered variant and in its original case: `CAT` and `TIMEOUT` are other
+        # programs (fix round 3, FD2MF6), and no reading of the lowered text is given up.
+        lists, readings, cased = None, None, original_case(text)
         for start, end, word in _command_words(text):
             if _FETCH_SUBST_RE.match(word.lstrip('"')) and not word.startswith("'"):
-                if "<<" in text and _in_data_heredoc(text, start, end, data_bodies := (
-                        data_bodies if data_bodies is not None else data_heredoc_bodies(text))):
-                    continue
+                if "<<" in text and cased is not None:
+                    readings = readings or [(t, data_heredoc_bodies(t)) for t in dict.fromkeys((text, cased))]
+                    if all(_in_data_heredoc(t, start, end, bodies) for t, bodies in readings):
+                        continue
                 if "=(" not in text:  # no list can hold it
                     return _SpanMatch(start, end)
                 lists = _ListScan(text) if lists is None else lists
