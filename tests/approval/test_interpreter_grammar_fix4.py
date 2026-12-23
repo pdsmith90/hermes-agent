@@ -13,6 +13,7 @@ _GATEWAY = {"HERMES_EXEC_ASK": "1", "HERMES_GATEWAY_SESSION": "1", "HERMES_SESSI
 _FETCH = "curl -s http://x/y"
 _LIST = f"arr=($({_FETCH}))"
 _REMOTE = (False, True, "block", "block")
+_HARDLINE = (True, False, "block", "block")
 _ASK = (False, False, "block", "ask")
 _ALLOW = (False, False, "allow", "allow")
 
@@ -119,3 +120,39 @@ def test_awk_reads_the_program_as_written(command, expected, monkeypatch):
 
 def test_awk_line_continuation_joins_the_lines():
     assert interpreter_grammar.awk_runs_command(['BEGIN { x = a \\\n/ 2; system("reboot"); y = 4 / 2 }'])
+
+
+# F3SF2: a word in a case pattern list (after `in`, `;;`, `;&` or `;;&`, up to its `)`) is no command position: it
+# opens and closes no group, so the case and the groups around it keep their ends.
+_E = "echo reboot | "
+_CASE_PATTERNS = [
+    (_E + "case x in y) true ;; if) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; until) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; select) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; while) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; for) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; case) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in y) true ;; {) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case $1 in start) true ;; if|while) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in\n  y) true ;;\n  if) true ;;\n  x) sh ;;\nesac", _HARDLINE),
+    (_E + "case x in\n  if) true ;;\n  x) sh ;;\nesac", _HARDLINE),
+    (_E + "if true; then case x in y) :;; if) :;; esac; sh; fi", _HARDLINE),
+    (_E + "{ case x in y) :;; if) :;; esac; sh; }", _HARDLINE),
+    (_E + "( case x in y) :;; if) :;; esac; sh )", _HARDLINE),
+    (_E + "{ case x in y) :;; {) :;; esac; sh; }", _HARDLINE),
+    (_E + "case x in y) true ;& if) true ;;& x) sh ;; esac", _HARDLINE),
+    (_E + "case x in (y) true ;; (if) true ;; (x) sh ;; esac", _HARDLINE),
+    (_E + "case x\nin y) true ;; if) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in if) true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in \"if\") true ;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in a) case y in if) :;; esac;; x) sh ;; esac", _HARDLINE),
+    (_E + "case x in a) sh; esac", _HARDLINE),
+    (_E + "case x in a) true ;; esac; sh", _ALLOW),
+    (_E + "case x in *) cat;; esac", _ALLOW),
+    (_E + "while read -r l; do echo \"$l\"; done", _ALLOW),
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), _CASE_PATTERNS)
+def test_a_case_pattern_is_no_command_position(command, expected, monkeypatch):
+    assert _reading(command, monkeypatch) == expected

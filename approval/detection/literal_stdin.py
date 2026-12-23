@@ -277,6 +277,8 @@ _GROUP_CLOSERS = {"{": "}", "case": "esac", "if": "fi", "for": "done", "select":
 _GROUP_WORD_RE = re.compile(r"(?:\{|\}|case|esac|if|fi|for|select|while|until|done)(?=[\s;&|()]|\Z)")
 # Reserved words after which a command starts: the word after them is at a command position too.
 _LEADER_RE = re.compile(r"(?:then|else|elif|do|time|!)(?=[\s;&|()]|\Z)")
+_IN_RE = re.compile(r"in(?=[\s;&|()]|\Z)")
+_ESAC_RE = re.compile(r"esac(?=[\s;&|()]|\Z)")
 
 
 class _GroupHeads:
@@ -310,30 +312,56 @@ class _GroupHeads:
 
 def _group_ends(command: str) -> dict[int, int]:
     """Offset of each ``(``, ``{``, ``case``, ``if`` and loop of *command* -> the end of the ``)``, ``}``,
-    ``esac``, ``fi`` or ``done`` that closes it, in one pass. Quotes and substitutions are skipped; a case
-    pattern's ``)`` closes nothing. A word is a keyword only at a command position, the first word of a command
-    or the word after a reserved word that starts one (``echo case`` opens nothing, ``echo }`` closes nothing;
-    fix-2 review F2SF3)."""
+    ``esac``, ``fi`` or ``done`` that closes it, in one pass. Quotes and substitutions are skipped. A word is a
+    keyword only at a command position, the first word of a command or the word after a reserved word that
+    starts one (``echo case`` opens nothing, ``echo }`` closes nothing; fix-2 review F2SF3). A case's subject, and
+    each pattern list (after ``in``, ``;;``, ``;&`` or ``;;&``, across blanks and newlines, up to its ``)``), is
+    no command position: a pattern opens and closes nothing, and only an ``esac`` in a pattern's place ends the
+    case (``if) …``; fix-3 review F3SF2)."""
     from approval.detection.parser_budget import _scan_shell
 
     opened: list[tuple[int, str]] = []
     ends: dict[int, int] = {}
     at_word, command_position = True, True
+    # In a case: "subject", "in" (its `in` is next) or "pattern" (a pattern list); `seen`: the list has a word.
+    case, seen, skip = None, False, 0
     for kind, i, j, quote in _scan_shell(command, subst="uq", comments=True):
+        if i < skip:
+            continue
         char = command[i] if kind == "char" and quote is None else ""
+        if case == "pattern":
+            if char == ")":
+                case, at_word, command_position = None, True, True
+            elif kind == "comment" or (char and char in " \t\n|("):
+                at_word, seen = True, seen or char == "("
+            elif at_word and not seen and (closer := _ESAC_RE.match(command, i)):
+                ends[opened.pop()[0]] = skip = closer.end()
+                case, at_word, command_position = None, False, False
+            else:
+                at_word, seen = False, True
+            continue
+        if case and at_word and not (char and char in " \t\n"):
+            if case == "in" and (word := _IN_RE.match(command, i)):
+                case, seen, skip = "pattern", False, word.end()
+                continue
+            case = "in" if case == "subject" else None
         if char and char in " \t\n;&|()":
             if char == "(":
                 opened.append((i, ")"))
             elif char == ")" and opened and opened[-1][1] == ")":
                 ends[opened.pop()[0]] = j
+            elif command.startswith((";;", ";&"), i) and opened and opened[-1][1] == "esac":
+                case, seen, skip = "pattern", False, i + 3 if command.startswith(";;&", i) else i + 2
             at_word, command_position = True, command_position or char not in " \t"
             continue
         word = _GROUP_WORD_RE.match(command, i) if char and at_word and command_position else None
         leads = word is None and char and at_word and command_position and _LEADER_RE.match(command, i)
-        at_word, command_position = False, bool(leads)
+        # The rest of a word keeps what its first character set (`then`, `do`: a command starts after them).
+        at_word, command_position = False, bool(leads) if at_word else command_position
         if word is None:
             continue
         command_position = word.group() not in ("case", "for", "select")  # a subject or a name follows them
+        case = "subject" if word.group() == "case" else case
         if word.group() in _GROUP_CLOSERS:
             opened.append((i, _GROUP_CLOSERS[word.group()]))
         elif opened and opened[-1][1] == word.group():
