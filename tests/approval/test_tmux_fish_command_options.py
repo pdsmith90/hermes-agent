@@ -141,6 +141,8 @@ def test_long_command_option_does_not_hide_a_later_command_behind_ssh(command, m
     f"{_FETCH} | xargs fish --command=: -c", f"{_FETCH} | xargs fish --command : -c", f"{_FETCH} | xargs nu --commands=: -c",
     f"{_FETCH} | xargs fish -i --command=: -c", f"{_FETCH} | xargs -0 timeout 5 fish --command=: -c",
     f"{_FETCH} | xargs fish --command=: --command", f"xargs -a <({_FETCH}) fish --command=: -c",
+    # fish's --command takes a required value, so with none the first xargs item is the command string
+    f"{_FETCH} | xargs fish --command",
 ])
 def test_a_trailing_c_without_a_value_runs_the_xargs_items(command, monkeypatch):
     assert detect_remote_exec_command(command)[0], command
@@ -150,7 +152,7 @@ def test_a_trailing_c_without_a_value_runs_the_xargs_items(command, monkeypatch)
 
 @pytest.mark.parametrize("command", [
     f"{_FETCH} | xargs fish --command=: -c 'echo hi'", f"{_FETCH} | xargs fish --command=: -c echo",
-    f"{_FETCH} | xargs fish --command", f"{_FETCH} | xargs fish -c 'echo hi'", f"{_FETCH} | xargs echo",
+    f"{_FETCH} | xargs fish -c 'echo hi'", f"{_FETCH} | xargs echo",
 ])
 def test_a_command_string_after_the_last_c_leaves_the_items_as_data(command, monkeypatch):
     assert not detect_remote_exec_command(command)[0], command
