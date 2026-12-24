@@ -1720,8 +1720,7 @@ def _command_detection_variants(
         for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
             if variant not in seen:
                 seen.add(variant)
-                note_source(variant, command)
-                yield variant
+                yield note_source(variant, command)
 
 
 def _single_command_detection_variants(

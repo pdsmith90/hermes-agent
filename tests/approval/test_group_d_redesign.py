@@ -1,4 +1,4 @@
-"""Hardening round 3, group (d), the redesign (Pat's items 82-86 of 2026-12-23): the fix-3 review's FD3MF1-FD3MF4 and
+"""Hardening round 3, group (d), the redesign (decisions 82-86 of 2026-12-23): the fix-3 review's FD3MF1-FD3MF4 and
 FD3L2 rows, the main session's M8 rows (vr14), and probes of the new reader and prefix grammar.
 
 - Item 82 (FD3MF1, FD3MF2, FD3L2): the numeric fetch reading is one bash reader of the raw command. Only what may
