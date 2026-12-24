@@ -1,4 +1,4 @@
-"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decisions 82 and 83, 2026-12-23).
+"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decisions 82-84, 2026-12-23).
 
 The word reader here removes quotes and escapes, keeps expansions apart, skips comments where bash skips them and
 steps over heredoc bodies. It reads a closed list of what may appear; text it does not take raises :class:`Refused`,
@@ -7,9 +7,10 @@ and the caller fails closed.
 :func:`read_command` reads the commands that may run before a numeric fetch (decision 82): the top-level items (split
 at ``;``, ``&&``, ``||`` and a line break) from the start through the fetch's own, all of the text when that item is
 backgrounded or piped or a function body holds the fetch, and each item whole (a loop or ``if`` around the fetch
-too). What runs there must be on :data:`_BUILTINS`, ``set`` with error and trace options, ``[`` / ``test`` with
-:data:`_UNARY` and :data:`_BINARY`, ``[[ … ]]``, ``(( … ))``, ``let``, ``declare -i``, a loop, a group, or a function
-defined before (its body read too), with literal words and the read-only expansions of :meth:`_Checker.expansion`.
+too). What runs there must be on :data:`_BUILTINS`, the item-84 program forms, ``set`` with error and trace options,
+``[`` / ``test`` with :data:`_UNARY` and :data:`_BINARY`, ``[[ … ]]``, ``(( … ))``, ``let``, ``declare -i``, a loop,
+a group, or a function defined before (its body read too), with literal words and the read-only expansions of
+:meth:`_Checker.expansion`.
 Names are read as arithmetic only where bash evaluates it (:meth:`_Checker.arith_raw`), and so is every value the
 text gives a name it reads there; a name may be assigned when it is not one of bash's own (:data:`_BASH_VARIABLES`)
 and no loader or fetch program reads it (:data:`_PROGRAM_PREFIXES`; decision 83).
@@ -730,6 +731,21 @@ def _assignable(name: str) -> bool:
     return bool(_NAME_RE.fullmatch(name)) and name not in _BASH_VARIABLES and not name.startswith(_PROGRAM_PREFIXES)
 
 
+def _program_form(values: list[str]) -> bool:
+    """The program forms that may start before the fetch (decision 84), with literal words."""
+    name, args = values[0], values[1:]
+    if name == "mkdir":
+        return len(args) > 1 and args[0] == "-p" and not any(arg.startswith("-") for arg in args[1:])
+    if name == "npm":
+        return args in (["start"], ["test"]) or (len(args) == 2 and args[0] == "run" and not args[1].startswith("-"))
+    if name == "docker":
+        return args in (["compose", "up"], ["compose", "up", "-d"], ["compose", "start"])
+    if name in ("python3", "node"):
+        return len(args) == 1 and args[0].endswith(".py" if name == "python3" else ".js") and \
+            not args[0].startswith("-")
+    return False
+
+
 class _Checker:
     """The closed table, item by item from the start: whether each is plain, and what it assigns and reads as
     arithmetic (for the values check, over the read items only)."""
@@ -840,7 +856,7 @@ class _Checker:
             if command == "printf" and args and not (args[0].literal and not args[0].value.startswith("-")):
                 return False
             return all(self.word(arg) for arg in args)
-        return False
+        return all(word.literal for word in words) and _program_form([word.value for word in words])
 
     def declaration(self, args: list[Word]) -> bool:
         integer = any(arg.plain and arg.value == "-i" for arg in args)
