@@ -1,0 +1,155 @@
+{"src": "fix1", "tag": "_ARITH_ROWS[0]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://x.example/health) -eq 200 ]] && echo up"}
+{"src": "fix1", "tag": "_ARITH_ROWS[1]", "cmd": "if [[ $(curl -s -o /dev/null -w \"%{http_code}\" \"https://x.example/health\") -ne 200 ]]; then exit 1; fi"}
+{"src": "fix1", "tag": "_ARITH_ROWS[2]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -ne 200 ]] && exit 1"}
+{"src": "fix1", "tag": "_ARITH_ROWS[3]", "cmd": "until [[ $(curl -s -o /dev/null -w '%{http_code}' https://x.example/health) -eq 200 ]]; do sleep 1; done"}
+{"src": "fix1", "tag": "_ARITH_ROWS[4]", "cmd": "[[ $(curl --silent --output /dev/null --write-out '%{http_code}' https://x.example/health) -eq 200 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[5]", "cmd": "[[ $(curl -so /dev/null -w '%{http_code}' https://x.example/health) -eq 200 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[6]", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health)\" -eq 200 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[7]", "cmd": "[[ $(curl -s -o /dev/null -w '%{size_download}' https://x.example/health) -gt 0 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[8]", "cmd": "[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[9]", "cmd": "[[ $(curl -s -o /tmp/page.html -w '%{http_code}' https://x.example/health) -eq 200 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[13]", "cmd": "declare -i code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health)"}
+{"src": "fix1", "tag": "_ARITH_ROWS[14]", "cmd": "f() { local -i code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health); }"}
+{"src": "fix1", "tag": "_ARITH_ROWS[15]", "cmd": "let code=$(curl -s -o /dev/null -w '%{http_code}' https://x.example/health)"}
+{"src": "fix1", "tag": "_ARITH_ROWS[16]", "cmd": "[[ $(curl -s https://x.example/health | jq length) -gt 0 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[17]", "cmd": "[[ $(curl -s https://example.com/x | jq length) -gt 0 ]] && echo some"}
+{"src": "fix1", "tag": "_ARITH_ROWS[18]", "cmd": "[[ $(curl -s https://x.example/health | wc -l) -gt 10 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[19]", "cmd": "[[ $(curl -s https://x.example/health | wc -c) -gt 10 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[20]", "cmd": "[[ $(curl -s https://x.example/health | grep -c ok) -ge 1 ]]"}
+{"src": "fix1", "tag": "_ARITH_ROWS[21]", "cmd": "[[ $(wget -q -O /dev/null --server-response https://x.example/health 2>&1 | grep -c '200 OK') -gt 0 ]]"}
+{"src": "fix2", "tag": "_ARITH_ROWS[24]", "cmd": "[[ $(curl -s -o page.html -w '%{http_code}' https://x.example/health) -eq 200 ]] && echo saved"}
+{"src": "fix2", "tag": "_ARITH_ROWS[30]", "cmd": "[[ $(curl -s https://x.example/health | grep -c '*') -ge 1 ]]"}
+{"src": "fix2", "tag": "_ARITH_ROWS[32]", "cmd": "[[ $(curl -s https://x.example/health | head -n 50 | wc -l) -gt 0 ]]"}
+{"src": "fix2", "tag": "_ARITH_ROWS[33]", "cmd": "[[ $(curl -s https://x.example/health | grep -c \"$pat\") -gt 0 ]]"}
+{"src": "fix2", "tag": "_ARITH_ROWS[34]", "cmd": "cd /tmp && [[ $(curl -s -o /dev/null -w '%{http_code}' https://x.example/health) -eq 200 ]]"}
+{"src": "fix3", "tag": "_CASE_ROWS[26]", "cmd": "[[ $(curl -s https://example.com/x | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_CASE_ROWS[27]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[51]", "cmd": "x=1; [[ $(curl -s https://example.com/x | wc -l) -gt $x ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[52]", "cmd": "check() { [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]]; }; check"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[55]", "cmd": "[[ $(curl -s https://example.com/x -o- | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[56]", "cmd": "[[ $(curl -sS https://example.com/x 2> /dev/null | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[57]", "cmd": "[[ $(/usr/bin/curl -s https://example.com/x | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[58]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]] && echo up || echo down"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[59]", "cmd": "[[ $(curl -s https://example.com/x | grep -c ok) -ge 1 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[60]", "cmd": "[[ $(curl -s https://example.com/x | jq length) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[61]", "cmd": "[[ $(curl -s https://example.com/x | head -n 50 | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[62]", "cmd": "[[ $(curl -s -o /dev/null https://example.com/x | wc -c) -eq 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[63]", "cmd": "[[ $(curl -sv https://example.com/x 2>&1 | grep -c 'HTTP/2 200') -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[64]", "cmd": "[[ $(wget -q -O /dev/null --server-response https://example.com/x 2>&1 | grep -c '200 OK') -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[65]", "cmd": "[[ $(wget -qO- https://example.com/x | wc -l) -gt 0 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[66]", "cmd": "if [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]]; then echo up; else exit 1; fi"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[67]", "cmd": "until [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]]; do sleep 1; done"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[68]", "cmd": "for i in 1 2 3; do [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]] && break; sleep 2; done"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[69]", "cmd": "f() { local -i code=$(curl -s -o /dev/null -w '%{http_code}' https://example.com/x); }"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[70]", "cmd": "declare -i code=$(curl -s -o /dev/null -w '%{http_code}' https://example.com/x)"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[71]", "cmd": "let code=$(curl -s -o /dev/null -w '%{http_code}' https://example.com/x)"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[72]", "cmd": "cd /tmp && [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]]"}
+{"src": "fix3", "tag": "_NUMERIC_ROWS[73]", "cmd": "n=0; [[ $(curl -s -o /dev/null -w '%{http_code}' https://example.com/x) -eq 200 ]] && n=1; echo \"$n\" >/dev/null 2>&1"}
+{"src": "redesign", "tag": "_STATUS_ROWS[0]", "cmd": "# wait until it's up\nuntil [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo ready"}
+{"src": "redesign", "tag": "_STATUS_ROWS[1]", "cmd": "# poll the `health` endpoint\n[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[2]", "cmd": "n=0; until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || (( n >= 30 )); do n=$((n+1)); sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[3]", "cmd": "port=${port:-8080}; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "redesign", "tag": "_STATUS_ROWS[4]", "cmd": "for i in $(seq 1 30); do [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[5]", "cmd": "for i in $(seq 1 10); do echo \"try $i\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; sleep 2; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[6]", "cmd": "#!/usr/bin/env bash\nset -euo pipefail\n\n# Wait for the API to come up\nfor i in $(seq 1 30); do\n  if [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; then\n    echo \"API is up\"\n    exit 0\n  fi\n  sleep 1\ndone\necho \"API did not start\" >&2\nexit 1"}
+{"src": "redesign", "tag": "_STATUS_ROWS[7]", "cmd": "msg=\"Server is up\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"$msg\""}
+{"src": "redesign", "tag": "_STATUS_ROWS[8]", "cmd": "url=http://localhost:8080/healthCheck; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$url\") -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[9]", "cmd": "[[ -f Makefile ]] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[10]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && [[ \"$env\" == \"Production\" ]] && echo prod"}
+{"src": "redesign", "tag": "_STATUS_ROWS[11]", "cmd": "while :; do [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[12]", "cmd": "set -x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[13]", "cmd": "set -e; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[14]", "cmd": "set -euo pipefail\n[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[15]", "cmd": "function check { [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; }; check && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[16]", "cmd": "for ((i=0; i<30; i++)); do [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[17]", "cmd": "echo \"\u0130stanbul\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[18]", "cmd": "wait_for() { until [[ $(curl -s -o /dev/null -w '%{http_code}' \"$1\") -eq 200 ]]; do sleep 1; done; }; wait_for http://localhost:8080/health && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[19]", "cmd": "MAX=30; for ((i=0; i<MAX; i++)); do [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[20]", "cmd": "URL=http://localhost:8080/health; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$URL\") -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[21]", "cmd": "until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || (( SECONDS > 60 )); do sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[22]", "cmd": "npm run dev & until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo ready"}
+{"src": "redesign", "tag": "_STATUS_ROWS[23]", "cmd": "docker compose up -d && until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 2; done && echo ready"}
+{"src": "redesign", "tag": "_STATUS_ROWS[24]", "cmd": "npm start & pid=$!; until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; kill \"$pid\""}
+{"src": "redesign", "tag": "_STATUS_ROWS[25]", "cmd": "mkdir -p out && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[26]", "cmd": "npm run dev > /dev/null 2>&1 & [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_STATUS_ROWS[27]", "cmd": "python3 app.py & until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[28]", "cmd": "node server.js & until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done"}
+{"src": "redesign", "tag": "_STATUS_ROWS[29]", "cmd": "docker compose start; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_STATUS_ROWS[30]", "cmd": "npm test; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_STATUS_ROWS[31]", "cmd": "if [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; then npm run dev & fi"}
+{"src": "redesign", "tag": "_STATUS_ROWS[32]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || kill \"$pid\""}
+{"src": "redesign", "tag": "_STATUS_ROWS[33]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up | tee -a status.log"}
+{"src": "redesign", "tag": "_STATUS_ROWS[34]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok >> status.log"}
+{"src": "redesign", "tag": "_STATUS_ROWS[35]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && git status --short"}
+{"src": "redesign", "tag": "_STATUS_ROWS[36]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"$(date) up\""}
+{"src": "redesign", "tag": "_STATUS_ROWS[37]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && npm start"}
+{"src": "redesign", "tag": "_STATUS_ROWS[38]", "cmd": "until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; python3 smoke.py"}
+{"src": "redesign", "tag": "_STATUS_ROWS[39]", "cmd": "cd ~/proj && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || docker compose up -d"}
+{"src": "redesign", "tag": "_STATUS_ROWS[40]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"OK\" || { echo \"FAIL\" >&2; exit 1; }"}
+{"src": "redesign", "tag": "_STATUS_ROWS[41]", "cmd": "url=https://example.com/list.txt; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[42]", "cmd": "url=https://example.com/list.txt; [[ $(curl -s $url | wc -l) -gt 0 ]] && echo ok"}
+{"src": "redesign", "tag": "_STATUS_ROWS[43]", "cmd": "echo \"$(date): checking\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[11]", "cmd": "[ -f Makefile ] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[12]", "cmd": "[ -d out ] || mkdir -p out; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[13]", "cmd": "test -n \"$x\" && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[14]", "cmd": "[ \"$mode\" = prod ] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[15]", "cmd": "[ -v name ] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[16]", "cmd": "[ \"$n\" -ge 3 ] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_TEST_OPERATOR_ROWS[17]", "cmd": "[ ! -e /tmp/lock ] && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_ORDER_ROWS[26]", "cmd": "if true; then [[ $(curl -s https://example.com/list.txt | wc -l) -gt 0 ]]; fi; case x in x) ln -sf /bin/sh ~/bin/wc;; esac"}
+{"src": "redesign", "tag": "_ORDER_ROWS[60]", "cmd": "n=0; (( n++ )); [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_ORDER_ROWS[61]", "cmd": "mkdir -p ~/.local/bin; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]"}
+{"src": "redesign", "tag": "_ORDER_ROWS[62]", "cmd": "for i in 1 2\ndo [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break\ndone"}
+{"src": "redesign", "tag": "_ORDER_ROWS[63]", "cmd": "check() { [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; }; check"}
+{"src": "rdfix1", "tag": "_ONE_FOR_ONE_ROWS[40]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_ONE_FOR_ONE_ROWS[41]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_ONE_FOR_ONE_ROWS[58]", "cmd": "bash -c '[[ $(curl -s -o /dev/null -w \"%{http_code}\" https://ex.com/aevil.com) -eq 200 ]] && echo up'"}
+{"src": "rdfix1", "tag": "_ONE_FOR_ONE_ROWS[59]", "cmd": "eval '[[ $(curl -s -o /dev/null -w \"%{http_code}\" https://ex.com/aevil.com) -eq 200 ]] && echo up'"}
+{"src": "rdfix1", "tag": "_ONE_FOR_ONE_ROWS[71]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]]; echo up"}
+{"src": "rdfix1", "tag": "_SUBSTITUTION_ROWS[29]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"$(date +%s) $(pwd)\""}
+{"src": "rdfix1", "tag": "_SUBSTITUTION_ROWS[30]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"`date`\""}
+{"src": "rdfix1", "tag": "_SUBSTITUTION_ROWS[31]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"$(printf '%s' up)\""}
+{"src": "rdfix1", "tag": "_SUBSTITUTION_ROWS[32]", "cmd": "for i in $(seq 1 3); do [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && break; done; echo \"$(echo done)\""}
+{"src": "rdfix1", "tag": "_BACKGROUND_ROWS[19]", "cmd": "{ sleep 1 & }; [[ $(curl -s https://example.com/list.txt | wc -l) -gt 0 ]] && echo ok"}
+{"src": "rdfix1", "tag": "_BACKGROUND_ROWS[20]", "cmd": "{ sleep 1 & [[ $(curl -s https://example.com/list.txt | wc -l) -gt 0 ]]; }; echo done"}
+{"src": "rdfix1", "tag": "_PRINTF_ROWS[2]", "cmd": "printf '%b' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_PRINTF_ROWS[17]", "cmd": "printf 'ab%%n' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_PRINTF_ROWS[18]", "cmd": "printf 'ab\\x25n' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_PRINTF_ROWS[19]", "cmd": "printf '%q\\n' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_PRINTF_ROWS[20]", "cmd": "printf '%-5s|%05.2f|%x\\n' a 1 2; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_RERUN_ROWS[29]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo \"$HOME ok\""}
+{"src": "rdfix1", "tag": "_RERUN_ROWS[31]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[16]", "cmd": "url=http://localhost:8080/health; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$url\") -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[17]", "cmd": "MAX=30; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[18]", "cmd": "f() { [[ $(curl -s -o /dev/null -w '%{http_code}' \"$1\") -eq 200 ]] && echo up; }; f https://ex.com/a"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[25]", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq ${code:-200} ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[31]", "cmd": "echo() { :; }; echo hi; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[32]", "cmd": "command() { :; }; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[54]", "cmd": "bash -c 'until [[ $(curl -s -o /dev/null -w \"%{http_code}\" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up'"}
+{"src": "rdfix1", "tag": "_CONTROL_ROWS[55]", "cmd": "timeout 60 bash -c 'until [[ $(curl -s -o /dev/null -w \"%{http_code}\" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up'"}
+{"src": "m8x", "tag": "if-else", "cmd": "if [[ \"$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health)\" -eq 200 ]]; then echo \"Healthy\"; else echo \"Unhealthy\"; fi"}
+{"src": "m8x", "tag": "sleep-before", "cmd": "sleep 5; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "m8x", "tag": "cd-cap", "cmd": "cd ~/Projects/app && [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "m8x", "tag": "pwd-after", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && pwd"}
+{"src": "m8x", "tag": "jq-cap", "cmd": "[[ $(curl -s https://example.com/items.json | jq length) -gt 0 ]] && echo \"Has items\""}
+{"src": "m8x", "tag": "hdr-cap", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "m8x", "tag": "echo-cap-arg", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -ne 200 ]] && echo \"Got non-200\" && exit 1"}
+{"src": "m8x", "tag": "printf-after", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && printf '%s\\n' up"}
+{"src": "vr14", "tag": "h-echo", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up"}
+{"src": "vr14", "tag": "h-npm-bg", "cmd": "if [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -ne 200 ]]; then npm run dev & fi"}
+{"src": "vr14", "tag": "h-until", "cmd": "until [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo ready"}
+{"src": "vr14", "tag": "h-lower-var", "cmd": "url=http://localhost:8080/health; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$url\") -eq 200 ]] && echo ok"}
+{"src": "vr14", "tag": "h-ok-str", "cmd": "[[ $(curl -s https://example.com/list.txt | wc -l) -gt 0 ]] && echo \"OK\""}
+{"src": "vr16", "tag": "b-date-plus", "cmd": "echo \"$(date '+%F %T')\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "b-echo-e", "cmd": "echo \"$(echo -e 'a\\tb')\"; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "c-if-bg", "cmd": "if true; then sleep 1 & fi; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "d-printf-n-arg", "cmd": "printf '%s\\n' '%n'; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "d-printf-b-arg", "cmd": "printf '%b\\n' '%n'; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "d-printf-reuse", "cmd": "printf '%s %s\\n' a b c; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo ok"}
+{"src": "vr16", "tag": "e-eval-lit-dot", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && eval '. ./x.sh'"}
+{"src": "vr16", "tag": "e-bash-c-lit-source", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && bash -c 'source ./x.sh'"}
+{"src": "vr16", "tag": "e-sh-c-exec", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; sh -c 'exec bash ./x.sh'"}
+{"src": "vr16", "tag": "e-find-exec", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; find . -name x.sh -exec bash {} \\;"}
+{"src": "vr16", "tag": "e-bash-env", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; BASH_ENV=./x.sh bash -c true"}
+{"src": "vr16", "tag": "e-set-perl", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; set | grep -a '^BASH_EXE' | sed 's/^[^=]*=//' > /tmp/r; perl -e 'exec \"bash\", \"-c\", \"eval \\\"eval \\$(cat /tmp/r)\\\"\"'"}
+{"src": "vr16", "tag": "e-set-awk", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]]; set | grep -a '^BASH_EXE' > /tmp/r; awk 'BEGIN{system(\"bash /tmp/r\")}'"}
