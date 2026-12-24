@@ -35,7 +35,7 @@ from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRI
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
-from approval.detection.variant_case import _lower_preserving_flags, note_source  # the first re-exported
+from approval.detection.variant_case import _lower_preserving_flags  # re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
     AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason)
@@ -1720,7 +1720,7 @@ def _command_detection_variants(
         for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
             if variant not in seen:
                 seen.add(variant)
-                yield note_source(variant, command)
+                yield variant
 
 
 def _single_command_detection_variants(

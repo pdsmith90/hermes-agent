@@ -13,15 +13,12 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
-import collections
 import functools
 import re
 import shlex
 
-from approval.detection.ansi_c import expand_ansi_c_quotes
-from approval.detection.bash_reader import listed_substitution, read_command
 from approval.detection.parser_budget import _scan_shell
-from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
+from approval.detection.shell_heredoc import _mask_simple_quotes
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -42,97 +39,6 @@ def arithmetic_fetch(text: str) -> int | None:
     spans = arithmetic_spans(text)
     return next((fetch for fetch, _end in _fetch_starts(text, 0, len(text))
                  if any(opened <= fetch < closed for opened, closed in spans)), None)
-
-
-_NAME_REF_RE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
-
-
-def _fetch_key(body: str) -> tuple[str, ...] | None:
-    """The words of a fetch's body after quote removal, or None when they cannot be read: ``…/a evil.com`` is two
-    words and ``…/aevil.com`` one (RDMF1). Escapes and empty quotes go first, as the detection variants' normalizer
-    drops them; an operator is a word of its own, since a variant marks a command start with a line break, also inside
-    ``2>&1``; every word is lowered. A source and its variants then agree, and counting keeps fetches that agree only
-    so far apart."""
-    body = re.sub(r"''|\"\"", "", re.sub(r"\\([^\n])", r"\1", body.replace("\\\n", "")))
-    lexer = shlex.shlex(body, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        return tuple(word.lower() for word in lexer)
-    except ValueError:
-        return None
-
-
-@functools.lru_cache(maxsize=64)
-def _source_verdicts(source: str, depth: int = 0) -> collections.Counter | None:
-    """How many fetches of the command *source* have each body (by :func:`_fetch_key`) and are verified: the fetch
-    prints only numbers (its ``$name`` words given the values the text gives them) and nothing that may run before it
-    can change what it runs (:meth:`bash_reader.Reading.plain_before`). None when the source fails as a whole: a
-    fetch that is not verified, or a substitution :func:`_substitutions_known` does not take (RDMF2). A
-    relative output path follows a `cd` (fix round 2, FDMF6 (a)); a program's name is read in the case the command
-    spells it (fix round 3, FD2L1). The code a carrier runs (``bash -c '…'``, ``eval '…'``) is read as a command of
-    its own, as the detection variants read it, and its verified fetches count here when the carrier is all the
-    command is (:meth:`bash_reader.Reading.runs_only_its_payload`): else what runs around the carrier, or an
-    environment it sets (``PATH=/tmp bash -c …``), is not read, and a fetch in its code fails the source."""
-    from approval.detection.patterns import _nested_payloads
-
-    text = expand_ansi_c_quotes(source)
-    relative = not _CHANGES_DIRECTORY_RE.search(text.translate(_DEQUOTE))
-    reading, numeric, verified = read_command(text), {}, collections.Counter()
-    if reading is None:
-        return None
-    carried = reading.runs_only_its_payload()
-    for payload, payload_depth in _nested_payloads(text, depth, None):
-        if len(payload) < len(text):
-            found = _source_verdicts(payload, payload_depth)
-            if found is None or (not carried and _fetch_starts(payload, 0, len(payload))):
-                return None
-            verified += found if carried else collections.Counter()
-
-    def prints_numbers(start: int, end: int) -> bool:
-        if (start, end) not in numeric:
-            body = reading.resolved_body(start, end)
-            numeric[start, end] = body is not None and numeric_output(body, relative)
-        return numeric[start, end]
-
-    known = {}
-    for start, end in _fetch_starts(text, 0, len(text)):
-        if not (text.startswith("$(", start) and reading.substitutions.get(start, (None,))[0] == end and
-                prints_numbers(start, end) and reading.plain_before(start, lambda e: prints_numbers(e.start, e.end))):
-            return None
-        if (key := _fetch_key(text[start + 2:end - 1])) is None:
-            return None
-        verified[key] += 1
-        known[start] = end
-    return verified if _substitutions_known(text, reading, known) else None
-
-
-def _substitutions_known(text: str, reading, known: dict[int, int]) -> bool:
-    """Whether every command substitution and backtick of *text*, at any depth, is a verified fetch (*known*) or on
-    the closed list of :func:`bash_reader.listed_substitution` (RDMF2): once a command holds a fetch, one in a list,
-    a group or a wrapper (`$(true; c''url …)`, `$(command curl …)`) is none the raw reading took. The substitutions
-    are those the reader read and those :func:`_scan_shell` finds, which must agree, with heredoc bodies blanked: a
-    quoted body runs nothing, and an unquoted one that may run something fails, as does a heredoc the reader did not
-    reach."""
-    scan = text
-    for body_start, body_end, quoted in reading.bodies:
-        if not quoted and re.search(r"\$\(|`", text[body_start:body_end]):
-            return False
-        scan = scan[:body_start] + " " * (body_end - body_start) + scan[body_end:]
-    if not reading.complete and "<<" in text[reading.items[-1][0][1] if reading.items else 0:]:
-        return False
-    found: dict[int, int] = {}
-
-    def walk(start: int, end: int) -> None:
-        for kind, i, j, _quote in _scan_shell(scan, start, end, subst="uq", comments=True):
-            if kind == "subst":
-                found[i] = j
-                walk(i + (1 if scan[i] == "`" else 2), j - 1)
-
-    walk(0, len(scan))
-    read = [(start, end) for start, (end, _in_function) in reading.substitutions.items()] + list(reading.ticks.items())
-    if any(found.setdefault(start, end) != end for start, end in read):
-        return False
-    return all(known.get(start) == end or listed_substitution(scan, start, end) for start, end in found.items())
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:
@@ -161,14 +67,13 @@ def _fetch_starts(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return found
 
 
-# What a fetch prints when its stdout can only be numbers (curl 8.24 `man curl`; the group (d) review's DMF5 list):
-# the last command of a pipeline counts, or curl itself writes the body to a file (`-o`) and prints only `-w`.
+# A `-w` format of numeric variables only (curl 8.24 `man curl`), which writes no file (`%output{FILE}` writes one).
 _NUMERIC_WRITE_OUT_RE = re.compile(
     r"(?:%\{(?:http_code|response_code|http_connect|http_version|num_\w+|size_\w+|speed_\w+|time_\w+|exitcode"
     r"|ssl_verify_result|proxy_ssl_verify_result|proxy_used|local_port|remote_port|urlnum|conn_id|xfer_id"
     r"|tls_earlydata)\}|[0-9 .\t]|\\?[ntr])+")  # a detection variant drops the backslash of `\n`
-# curl's options this reading knows; any other one (`-D -`, `--trace -`, `--stderr`, `-K`, `--next`, `-O` …) makes
-# the output unknown. Short options that take a value (`curl --help all`), then the no-value ones.
+# curl's options this reading knows; any other one (`-D -`, `--trace -`, `--stderr`, `-K`, `--next`, `-O` …) counts
+# as a write. Short options that take a value (`curl --help all`), then the no-value ones.
 _CURL_SHORT_VALUE = frozenset("EKCbcdDFPHmoxUQreXYytzTuAw") - frozenset("KD")
 _CURL_SHORT_FLAG = frozenset("sSfLkIiv46gqN#")
 _CURL_LONG_VALUE = frozenset({
@@ -182,113 +87,11 @@ _CURL_LONG_FLAG = frozenset({
     "--compressed", "--globoff", "--http1.1", "--http2", "--ipv4", "--ipv6", "--no-progress-meter", "--verbose",
     "--get", "--retry-connrefused", "--retry-all-errors"})
 _SHORT_TO_LONG = {"o": "--output", "w": "--write-out"}
-# A path part that names no device or descriptor (`-o //dev/stdout`, `-o /tmp/../dev/stdout`, `-o ../../dev/fd/1`;
-# fix round 2, FDMF6 (a)): no empty, `.` or `..` part, nothing hidden, no `-` (stdout) or other part opening with a
-# dash, no part a digit or a device directory's name.
-_OUTPUT_PART_RE = re.compile(r"[\w+,][\w.+,-]*")
-_DEVICE_PARTS = frozenset({"dev", "proc", "fd", "self", "thread-self", "stdin", "stdout", "stderr", "tty", "pts"})
-# A change of directory, after which a relative output path names another file (FDMF6 (a)).
-_CHANGES_DIRECTORY_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
-
-
-def numeric_output(body: str, relative: bool = True) -> bool:
-    """Whether the command substitution body *body* prints only numbers: one pipeline from the fetch through text
-    filters (:data:`shell_heredoc._PIPE_FILTER_RE`) to ``wc -l``, ``wc -c``, ``grep -c PAT`` (no glob) or ``jq
-    length``, or one ``curl`` of one URL that writes the body to a file (``-o /dev/null`` or a plain path, relative
-    only when *relative*) and prints a literal ``-w`` of numeric variables only."""
-    segments = _pipeline_segments(body)
-    if segments is None:
-        return False
-    if len(segments) > 1:
-        # An unquoted glob or variable in the counter's words may expand to file names (`grep -c *`, `grep -c $x`).
-        # The fetch stage prints into the pipe only: a file it writes may be the capture itself (`-o
-        # /proc/$[BASHPID+1]/fd/1`, `2>/proc/…`, `-w '%output{…}'`; fix round 3, FD2MF2).
-        if not fetch_writes_no_file(segments[0][0]):
-            return False
-        plain = all(not dollar and "<" not in stage and ">" not in stage for stage, dollar in segments[1:])
-        return plain and all(_PIPE_FILTER_RE.search(middle) for middle, _dollar in segments[1:-1]) and not any(
-            char in _mask_simple_quotes(segments[-1][0]) for char in "*?[") and _numeric_filter(segments[-1][0])
-    segment, dollar = segments[0]
-    return not dollar and "<" not in segment and ">" not in segment and _numeric_curl(segment, relative)
-
-
-def _plain_output(path: str, relative: bool) -> bool:
-    if path == "/dev/null":
-        return True
-    absolute = path.startswith("/")
-    return (absolute or relative) and all(
-        _OUTPUT_PART_RE.fullmatch(part) and part not in _DEVICE_PARTS and not part.isdigit()
-        for part in (path[1:] if absolute else path).split("/"))
-
-
-def _pipeline_segments(body: str) -> list[tuple[str, bool]] | None:
-    """The ``|``-separated commands of *body* with whether each holds an unquoted ``$``, or None when *body* is no
-    single pipeline (a list, a background job, a line break, a nested substitution or group)."""
-    segments, start, quote, dollar, k = [], 0, None, False, 0
-    while k < len(body):
-        char = body[k]
-        if quote == "'":
-            quote = None if char == "'" else quote
-        elif quote == '"':
-            if char == "`" or body.startswith("$(", k):
-                return None
-            k += char == "\\"  # `"%{http_code}\n"`: the escaped character stays in the word
-            quote = None if char == '"' else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "&" and (body[k - 1:k] in ("<", ">") or body.startswith(">", k + 1)):
-            pass  # a redirection: `2>&1`, `&>`
-        elif char == "\n" and (not body[start:k].strip() or body[start:k].rstrip(" \t").endswith((">&", "<&"))):
-            pass  # a command's start, after `$(` or `|` (bash goes on there), or `2>&` (a detection variant's break)
-        elif char in ";&\n`()\\{}":
-            return None
-        elif char == "|":
-            if body.startswith("|", k + 1):
-                return None  # `curl … || true | wc -l` prints the body when curl succeeds
-            segments.append((body[start:k], dollar))
-            start, dollar = k + 1, False
-        elif char == "$":
-            dollar = True
-        k += 1
-    if quote is not None:
-        return None
-    segments.append((body[start:], dollar))
-    return segments
-
-
 def _split(segment: str) -> list[str] | None:
     try:
         return shlex.split(segment)
     except ValueError:
         return None
-
-
-def _numeric_filter(segment: str) -> bool:
-    words = _split(segment)
-    if not words:
-        return False
-    if words[0] == "wc":
-        return words[1:] in (["-l"], ["-c"])
-    if words[0] == "jq":
-        return words[-1] == "length" and all(word in ("-r", "-c", "-M") for word in words[1:-1])
-    if words[0] == "grep":
-        options, operands = [w for w in words[1:] if w.startswith("-")], [w for w in words[1:] if not w.startswith("-")]
-        return len(operands) == 1 and any("c" in option for option in options) and all(
-            re.fullmatch(r"-[civwxFE]+", option) for option in options)
-    return False
-
-
-def _numeric_curl(segment: str, relative: bool) -> bool:
-    # The pattern pass lowercases a word unless it starts with a dash: a quoted `"-D"` would read as `-d`.
-    words = _split(segment)
-    if not words or words[0] != "curl" or "'-" in segment or '"-' in segment:
-        return False
-    if (values := _curl_values(words[1:])) is None:
-        return False
-    urls, outputs, formats = values["--url"], values.get("--output", []), values.get("--write-out", [])
-    return (len(urls) == 1 and not re.search(r"[\[\]{}]", urls[0]) and bool(outputs) and bool(formats)
-            and all(_plain_output(out, relative) for out in outputs)
-            and all(_NUMERIC_WRITE_OUT_RE.fullmatch(fmt) for fmt in formats))
 
 
 # A fetch that writes no file (fix round 3, FD2MF2-4): curl's and wget's options this reading knows. Of curl's value
