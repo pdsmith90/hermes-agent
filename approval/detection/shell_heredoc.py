@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import bisect
 import re
-import shlex
+
+from approval.detection.bash_reader import first_foreign_command
 
 # Non-shell interpreters whose quoted heredoc bodies are data for THAT interpreter; optional
 # VAR=... assignments, ``env`` and a path prefix allowed. Narrow on purpose: unmatched = visible.
@@ -391,12 +392,10 @@ _CODE_FILE_RE = re.compile(
 # fifo's reader), a group, a subshell, a function, a substitution left open, a background job, and the builtins that
 # change what runs later or where (`trap`, `cd`, a compound command around the owner).
 _PREFIX_SYNTAX = ("<", ">", "(", ")", "{", "}", "`")
-# The only commands that may come before a data owner (fix round 2, FDMF4 (a)): they print, make or remove files
-# and start nothing later. Any other (`at`, `tmux new -d`, `systemd-run`, `setsid -f`, `hash -p /bin/sh cat`, an
-# assignment such as `PATH=/tmp/x`, `printf -v`) may run a written file later or change what the owner runs.
-_PLAIN_PREFIX_COMMANDS = frozenset({"mkdir", "echo", "touch", "rm", "ls", "true", ":"})
-_SET_OPTION_RE = re.compile(r"[-+][euxo]+|pipefail|errexit|nounset|xtrace")
-_COMMAND_PIECE_RE = re.compile(r"[^;&|\n]+")
+# The only commands that may come before a data owner are bash_reader's closed prefix grammar (fix round 2, FDMF4
+# (a); decision 86): they print, make or remove files and start nothing later, with literal words only. Any other
+# (`at`, `tmux new -d`, `systemd-run`, `setsid -f`, `hash -p /bin/sh cat`, an assignment such as `PATH=/tmp/x`,
+# `printf -v`, a glob or `$[…]` in a word) may run a written file later or change what the owner runs.
 _PREFIX_WORD_RE = re.compile(
     r"(?<![\w./-])(?:exec|eval|trap|source|mkfifo|mknod|coproc|function|alias|ln|cd|pushd|popd|if|then|else|elif|fi"
     r"|for|while|until|do|done|case|esac|select)(?![\w./-])|(?<![^;&|\n])\s*\.(?=\s)|(?<![&>])&(?![&>])")
@@ -508,7 +507,7 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
     hits = [index for index in (text.find(marker) for marker in _PREFIX_SYNTAX) if index >= 0]
     if match := _PREFIX_WORD_RE.search(text):
         hits.append(match.start())
-    hits.append(_first_foreign_command(text))
+    hits.append(first_foreign_command(text))
     prefix_hit = min(hits, default=len(text))
     dequoted = text.translate(_DEQUOTE)  # `sh a"."txt` names a.txt
     quotes = [index for index, char in enumerate(text) if char in "'\"\\"]
@@ -528,55 +527,3 @@ def _data_units_holding(command: str, units: list, candidates: set[int], blank: 
                 continue
         kept.add(k)
     return kept
-
-
-def _first_foreign_command(text: str) -> int:
-    """Where the first command of *text* starts whose name is not in :data:`_PLAIN_PREFIX_COMMANDS` (``printf``
-    with no option word and ``set`` with error and trace options count too), or the end of *text*. Quoted text
-    (``$'…'`` with its escapes too) and an escaped character split nothing, and a comment is no command: a ``#``
-    after an unescaped blank or separator (fix round 3, FD2N1)."""
-    blanked, uncommented, k, quote = list(text), list(text), 0, None
-    while k < len(text):
-        char = text[k]
-        if quote is None and char == "#" and (k == 0 or blanked[k - 1].isspace() or blanked[k - 1] in ";&|"):
-            while k < len(text) and text[k] != "\n":
-                blanked[k] = uncommented[k] = " "
-                k += 1
-            continue
-        if quote is not None:
-            if char == quote[-1]:
-                quote = None
-            else:
-                blanked[k] = "_"
-                if quote in ('"', "$'") and char == "\\" and k + 1 < len(text):
-                    k += 1
-                    blanked[k] = "_"
-        elif char in "'\"":
-            quote = "$'" if char == "'" and k and text[k - 1] == "$" and blanked[k - 1] == "$" else char
-        elif char == "\\" and k + 1 < len(text):
-            blanked[k] = blanked[k + 1] = "_"
-            k += 1
-        k += 1
-    for piece in _COMMAND_PIECE_RE.finditer("".join(blanked)):
-        words = piece.group().split()
-        if not words or words[0] in _PLAIN_PREFIX_COMMANDS:
-            continue
-        if words[0] in ("printf", "set") and _plain_options(words[0], "".join(uncommented[piece.start():piece.end()])):
-            continue
-        return piece.start() + len(piece.group()) - len(piece.group().lstrip())
-    return len(text)
-
-
-def _plain_options(name: str, piece: str) -> bool:
-    """Whether the ``printf`` or ``set`` command *piece* sets nothing, read with its quotes removed (``printf '-v'
-    'BASH_CMDS[cat]' /bin/sh`` assigns; fix round 3, FD2MF5): no expansion, ``printf`` no word that starts with a
-    dash, ``set`` only error and trace options."""
-    if "$" in piece or "`" in piece:
-        return False
-    try:
-        words = shlex.split(piece)[1:]
-    except ValueError:
-        return False
-    if name == "printf":
-        return not any(word.startswith("-") for word in words)
-    return all(_SET_OPTION_RE.fullmatch(word) for word in words)

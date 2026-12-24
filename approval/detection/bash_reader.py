@@ -1,8 +1,9 @@
-"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decisions 82-84, 2026-12-23).
+"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decisions 82-84 and 86, 2026-12-23).
 
-The word reader here removes quotes and escapes, keeps expansions apart, skips comments where bash skips them and
-steps over heredoc bodies. It reads a closed list of what may appear; text it does not take raises :class:`Refused`,
-and the caller fails closed.
+The numeric fetch reading (:func:`approval.detection.arith_code.arithmetic_fetch`) and the prefix grammar before a
+data heredoc (:func:`first_foreign_command`) share the word reader here: quotes and escapes removed, expansions kept
+apart, comments skipped where bash skips them, heredoc bodies stepped over. Both read closed lists of what may appear;
+text this reader does not take raises :class:`Refused`, and both callers fail closed.
 
 :func:`read_command` reads the commands that may run before a numeric fetch (decision 82): the top-level items (split
 at ``;``, ``&&``, ``||`` and a line break) from the start through the fetch's own, all of the text when that item is
@@ -10,10 +11,9 @@ backgrounded or piped or a function body holds the fetch, and each item whole (a
 too). What runs there must be on :data:`_BUILTINS`, the item-84 program forms, ``set`` with error and trace options,
 ``[`` / ``test`` with :data:`_UNARY` and :data:`_BINARY`, ``[[ … ]]``, ``(( … ))``, ``let``, ``declare -i``, a loop,
 a group, or a function defined before (its body read too), with literal words and the read-only expansions of
-:meth:`_Checker.expansion`.
-Names are read as arithmetic only where bash evaluates it (:meth:`_Checker.arith_raw`), and so is every value the
-text gives a name it reads there; a name may be assigned when it is not one of bash's own (:data:`_BASH_VARIABLES`)
-and no loader or fetch program reads it (:data:`_PROGRAM_PREFIXES`; decision 83).
+:meth:`_Checker.expansion`. Names are read as arithmetic only where bash evaluates it (:meth:`_Checker.arith_raw`),
+and so is every value the text gives a name it reads there; a name may be assigned when it is not one of bash's own
+(:data:`_BASH_VARIABLES`) and no loader or fetch program reads it (:data:`_PROGRAM_PREFIXES`; decision 83).
 """
 
 import functools
@@ -65,8 +65,11 @@ _FD_RE = re.compile(r"\d+(?=[<>])")
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
 _ARITH_TOKEN_RE = re.compile(r"[ \t\n]+|0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+|\d+|([A-Za-z_]\w*)|[-+*/%<>=!&|^~?:,()\[\]]")
 _ARITH_ASSIGNS_RE = re.compile(r"[ \t]*(?:(?:[-+*/%&^|]|<<|>>)?=(?!=)|\+\+|--)")
-# Unquoted characters that hold no glob, brace, expansion or quote.
+# Unquoted characters that hold no glob, brace, expansion or quote: an unquoted fetch-stage `$name` value (decision
+# 82) and the unquoted part of each prefix-grammar word (decision 86).
 _PLAIN_CHARS_RE = re.compile(r"[\w./,:=+%@~-]*")
+_PREFIX_COMMANDS = frozenset({"mkdir", "echo", "printf", "set", "touch", "rm", "ls", "true", ":"})
+_PREFIX_SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "\n"})
 _OPERATORS = (";;&", "&>>", "<<<", "<<-", "&&", "||", ";;", ";&", "|&", "&>", "<<", ">>", "<&", ">&", "<>", ">|",
               ";", "&", "|", "(", ")", "<", ">")
 _REDIRECTIONS = frozenset({"&>>", "<<<", "<<-", "&>", "<<", ">>", "<&", ">&", "<>", ">|", "<", ">"})
@@ -1047,3 +1050,41 @@ def read_command(text: str) -> Reading | None:
         return Reading(text)
     except (Refused, RecursionError):
         return None
+
+
+def first_foreign_command(text: str) -> int:
+    """Where the first command of *text* starts that is not in the closed prefix grammar before a data heredoc
+    (decision 86), or the end of *text*: ``mkdir`` (``-p`` its only option), ``echo``, ``printf`` (its first word no
+    option), ``set`` with error and trace options, ``touch``, ``rm``, ``ls``, ``true`` and ``:``, joined by ``;``,
+    ``&&``, ``||``, ``|`` or a line break, with every word a literal after quote removal whose unquoted characters are
+    plain (:data:`_PLAIN_CHARS_RE`: no ``$``, backtick, glob or brace) and no redirection, group or background job."""
+    lexer, start = _Lexer(text), 0
+    try:
+        while (token := lexer.peek())[0] != "end":
+            if token[0] == "op" and token[3] in _PREFIX_SEPARATORS:
+                lexer.take()
+                continue
+            start, words = token[1], []
+            while (token := lexer.peek())[0] == "word":
+                words.append(lexer.take()[3])
+            if token[0] == "redir" or (token[0] == "op" and token[3] not in _PREFIX_SEPARATORS) or \
+                    not _prefix_plain(words):
+                return start
+    except (Refused, RecursionError):
+        return start
+    return len(text)
+
+
+def _prefix_plain(words: list[Word]) -> bool:
+    if not words or not words[0].plain or words[0].value not in _PREFIX_COMMANDS:
+        return False
+    if not all(not word.expansions and _PLAIN_CHARS_RE.fullmatch(word.unquoted) for word in words):
+        return False
+    name, args = words[0].value, [word.value for word in words[1:]]
+    if name == "printf":
+        return not args or not args[0].startswith("-")
+    if name == "set":
+        return all(_SET_OPTION_RE.fullmatch(arg) for arg in args)
+    if name == "mkdir":
+        return all(arg == "-p" or not arg.startswith("-") for arg in args)
+    return True
