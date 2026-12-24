@@ -1,4 +1,4 @@
-"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decision 82, 2026-12-23).
+"""One reading of a bash command, as bash reads it (hardening round 3 group (d), decisions 82 and 83, 2026-12-23).
 
 The word reader here removes quotes and escapes, keeps expansions apart, skips comments where bash skips them and
 steps over heredoc bodies. It reads a closed list of what may appear; text it does not take raises :class:`Refused`,
@@ -11,7 +11,8 @@ too). What runs there must be on :data:`_BUILTINS`, ``set`` with error and trace
 :data:`_UNARY` and :data:`_BINARY`, ``[[ … ]]``, ``(( … ))``, ``let``, ``declare -i``, a loop, a group, or a function
 defined before (its body read too), with literal words and the read-only expansions of :meth:`_Checker.expansion`.
 Names are read as arithmetic only where bash evaluates it (:meth:`_Checker.arith_raw`), and so is every value the
-text gives a name it reads there; only a lower-case name may be assigned.
+text gives a name it reads there; a name may be assigned when it is not one of bash's own (:data:`_BASH_VARIABLES`)
+and no loader or fetch program reads it (:data:`_PROGRAM_PREFIXES`; decision 83).
 """
 
 import functools
@@ -22,6 +23,25 @@ class Refused(Exception):
     """Text this reading does not take (a syntax it does not read, an unclosed quote or substitution)."""
 
 
+# Bash 5.3's own variables (`man bash`, Shell Variables, with the special `_`): assigning one changes what bash runs
+# or how it reads words (PATH, BASH_CMDS, BASH_ENV, IFS, PS4). A fixed list (decision 83).
+_BASH_VARIABLES = frozenset((
+    "_ auto_resume BASH BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS BASH_COMMAND BASH_COMPAT BASH_ENV "
+    "BASH_EXECUTION_STRING BASH_LINENO BASH_LOADABLES_PATH BASH_MONOSECONDS BASHOPTS BASHPID BASH_REMATCH BASH_SOURCE "
+    "BASH_SUBSHELL BASH_TRAPSIG BASH_VERSINFO BASH_VERSION BASH_XTRACEFD CDPATH CHILD_MAX COLUMNS COMP_CWORD COMP_KEY "
+    "COMP_LINE COMP_POINT COMPREPLY COMP_TYPE COMP_WORDBREAKS COMP_WORDS COPROC DIRSTACK EMACS ENV EPOCHREALTIME "
+    "EPOCHSECONDS EUID EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE GLOBSORT GROUPS histchars HISTCMD "
+    "HISTCONTROL HISTFILE HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOME HOSTFILE HOSTNAME HOSTTYPE IFS IGNOREEOF "
+    "INPUTRC INSIDE_EMACS LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME LINENO LINES MACHTYPE MAIL "
+    "MAILCHECK MAILPATH MAPFILE OLDPWD OPTARG OPTERR OPTIND OSTYPE PATH PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND "
+    "PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 PWD RANDOM READLINE_ARGUMENT READLINE_LINE READLINE_MARK READLINE_POINT REPLY "
+    "SECONDS SHELL SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT TMPDIR UID").split())
+# Names an inherited, exported variable of the same name hands to the loader or a fetch-stage program (a narrowing
+# of decision 83: `LD_PRELOAD`, `CURL_HOME`, `WGETRC`, `XDG_CONFIG_HOME`, `SSLKEYLOGFILE`, `GREP_OPTIONS`).
+_PROGRAM_PREFIXES = ("LD_", "CURL", "WGET", "SYSTEM_WGETRC", "XDG_", "SSL", "GCONV_PATH", "LOCPATH", "GREP_", "JQ_",
+                     "GLIBC_TUNABLES", "MALLOC_")
+# Bash's variables arithmetic may read but not assign.
+_READ_ONLY = frozenset({"SECONDS", "RANDOM", "SRANDOM", "EPOCHSECONDS", "LINENO"})
 # The commands that may run before a numeric fetch (fix round 3's list, `:`): they set nothing and start nothing.
 _BUILTINS = frozenset({"echo", "printf", "sleep", "true", "false", "exit", "return", "break", "continue", "cd", ":"})
 # Programs a function may not be named after: the fetch stage's and `seq`.
@@ -707,7 +727,7 @@ _REF_RE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
 
 
 def _assignable(name: str) -> bool:
-    return bool(_LOWER_NAME_RE.fullmatch(name)) and name != "_"
+    return bool(_NAME_RE.fullmatch(name)) and name not in _BASH_VARIABLES and not name.startswith(_PROGRAM_PREFIXES)
 
 
 class _Checker:
@@ -952,11 +972,13 @@ class _Checker:
         return None
 
     def _names(self, name: str, assigned: bool) -> set | None:
-        return {name} if _assignable(name) else None
+        if name in _READ_ONLY:
+            return None if assigned else set()
+        return {name} if _assignable(name) and name != "_" else None
 
     def arith_text(self, text: str, loop_head: bool = False) -> set | None:
-        """The names arithmetic *text* reads: every name one bash may assign; no quote, ``$``, backtick, comment or
-        other character."""
+        """The names arithmetic *text* reads: every name one bash may assign (decision 83), or one it may read
+        (:data:`_READ_ONLY`, not assigned); no quote, ``$``, backtick, comment or other character."""
         names, k = set(), 0
         while k < len(text):
             match = _ARITH_TOKEN_RE.match(text, k)
