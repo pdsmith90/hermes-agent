@@ -16,6 +16,7 @@ and so is every value the text gives a name it reads there; a name may be assign
 (:data:`_BASH_VARIABLES`) and no loader or fetch program reads it (:data:`_PROGRAM_PREFIXES`; decision 83).
 """
 
+import bisect
 import functools
 import re
 
@@ -763,26 +764,51 @@ def _reruns(text: str, after: int) -> bool:
     (``${!name}``) anywhere; or after *after* ``trap``, ``source``, ``fc``, ``history`` or ``exec`` run as a command
     (by name or after :data:`_WRAPPERS`), ``.`` or an expansion as a command name, a shell (:data:`_SHELLS`) run so
     other than ``-c`` with literal code, ``eval`` with an expansion, or input from a descriptor above 2. Text the
-    lexer does not take counts."""
-    if _OWN_TEXT_RE.search(text):
+    lexer does not take counts. The text is lexed once (:func:`_rerun_segments`): the reading asks once per fetch."""
+    if (found := _rerun_segments(text)) is None:
         return True
-    lexer, words, redirections = _Lexer(text), [], []
+    starts, segments, later = found
+    k = bisect.bisect_left(starts, after)  # the first segment that starts at *after* or later
+    if k < len(starts) and later[k]:
+        return True
+    return k > 0 and _tokens_rerun(segments[k - 1], after)
+
+
+@functools.lru_cache(maxsize=16)
+def _rerun_segments(text: str) -> tuple | None:
+    """For :func:`_reruns`: the words and redirections between two operators, each segment as its tokens (start,
+    whether a word, the word or redirection), with where each starts and whether it or a later segment runs the text
+    again; None when the text may run itself again wherever its fetch is."""
+    if _OWN_TEXT_RE.search(text):
+        return None
+    lexer, segments, tokens = _Lexer(text), [], []
     try:
         while (token := lexer.take())[0] in ("word", "redir", "op"):
             if token[0] == "op":
-                if _segment_reruns(words, redirections):
-                    return True
-                words, redirections = [], []
+                if tokens:
+                    segments.append(tuple(tokens))
+                tokens = []
                 continue
             word = token[3] if token[0] == "word" else token[3][2]
             if any((e.kind == "special" and e.name == "0") or (e.kind == "other" and text.startswith("${!", e.start))
                    for e in word.expansions):
-                return True
-            if token[1] >= after:
-                (words if token[0] == "word" else redirections).append(token[3])
+                return None
+            tokens.append((token[1], token[0] == "word", token[3]))
     except (Refused, RecursionError):
-        return True
-    return _segment_reruns(words, redirections)
+        return None
+    if tokens:
+        segments.append(tuple(tokens))
+    later, flags = False, []
+    for segment in reversed(segments):
+        later = later or _tokens_rerun(segment, 0)
+        flags.append(later)
+    return tuple(segment[0][0] for segment in segments), tuple(segments), tuple(reversed(flags))
+
+
+def _tokens_rerun(segment: tuple, after: int) -> bool:
+    """:func:`_segment_reruns` on the tokens of *segment* that start at *after* or later."""
+    kept = [(is_word, item) for start, is_word, item in segment if start >= after]
+    return _segment_reruns([item for is_word, item in kept if is_word], [item for is_word, item in kept if not is_word])
 
 
 def _segment_reruns(words: list[Word], redirections: list) -> bool:

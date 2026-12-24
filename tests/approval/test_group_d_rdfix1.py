@@ -288,11 +288,15 @@ _RERUN_ROWS = [
     (_N + "; " + _LN + "; read -r x < /tmp/cmd; bash -c \"$x\"", _BLOCK),
     (_N + "; " + _LN + "; xargs -0 -a /proc/$$/cmdline", _BLOCK),
     (_N + " && " + _LN + " && \\exec \"$0\"", _BLOCK),
+    # ... many fetches, the text lexed once: a re-run after the last one, then after the first only
+    ("; ".join([_N] * 40) + "; " + _LN + "; eval \"$x\"", _BLOCK),
+    (_N + "; " + _LN + "; eval \"$x\"; " + "; ".join([_S] * 40), _BLOCK),
     # ... controls that keep their allow: what runs once after the fetch (m8x:kill-after, wait-pid, home-read)
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || kill \"$pid\"", _ALLOW),
     ("npm start & pid=$!; until " + _S + "; do sleep 1; done; kill \"$pid\"", _ALLOW),
     (_S + " && echo \"$HOME ok\"", _ALLOW),
     (_S + " && git status --short", _ALLOW),
+    ("; ".join([_S] * 40) + " && echo up", _ALLOW),
 ]
 
 _CONTROL_ROWS = [
