@@ -65,7 +65,7 @@ _STATUS_ROWS = [
      _ALLOW),
     # ... string tests and plain assignment values are no arithmetic (m8x:cap-value, cap-url, test-file-cap)
     (f"msg=\"Server is up\"; {_S} && echo \"$msg\"", _ALLOW),
-    (f"url=http://localhost:8080/healthCheck; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$url\") -eq 200 ]] && "
+    ("url=http://localhost:8080/healthCheck; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$url\") -eq 200 ]] && "
      "echo ok", _ALLOW),
     (f"[[ -f Makefile ]] && {_S} && echo ok", _ALLOW),
     (f"{_S} && [[ \"$env\" == \"Production\" ]] && echo prod", _ALLOW),
@@ -168,12 +168,12 @@ _NAME_ROWS = [
     (f"local -x n=1; {_S}", _BLOCK),
     # ... a `$name` in the fetch stage: assigned once, first, a literal with no dash, or the fetch keeps it
     (f"url={_L}; url=-o/tmp/x; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]]", _BLOCK),
-    (f"url='-o/proc/self/fd/1'; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]]", _BLOCK),
+    ("url='-o/proc/self/fd/1'; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]]", _BLOCK),
     (f"true || url={_L}; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s \"$url\" | wc -l) -gt 0 ]]; url={_L}", _BLOCK),
     (f"url={_L}; for url in a b; do [[ $(curl -s \"$url\" | wc -l) -gt 0 ]]; done", _BLOCK),
-    (f"url='a b'; [[ $(curl -s $url | wc -l) -gt 0 ]]", _BLOCK),
-    (f"o='-o/proc/self/fd/1'; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$o\") -eq 200 ]]", _BLOCK),
+    ("url='a b'; [[ $(curl -s $url | wc -l) -gt 0 ]]", _BLOCK),
+    ("o='-o/proc/self/fd/1'; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$o\") -eq 200 ]]", _BLOCK),
     (f"o='-o/proc/self/fd/1'; [[ $(curl -s \"$o\" -w '%{{http_code}}' {_H}) -eq 200 ]]", _BLOCK),
 ]
 
@@ -206,7 +206,13 @@ _ORDER_ROWS = [
     (f"while true; do {_N}; ln -sf /bin/sh ~/bin/wc; done", _BLOCK),
     (f"until {_N}; do BASH_CMDS[wc]=/bin/sh; done", _BLOCK),
     (f"check; check() {{ {_S}; }}", _BLOCK),
-    (f"case x in x) {_N};; esac", _BLOCK),
+    (f"if true; then {_N}; fi; case x in x) ln -sf /bin/sh ~/bin/wc;; esac", _ALLOW),
+    (f"case x in x) ln -sf /bin/sh ~/bin/wc;; esac; {_N}", _BLOCK),
+    # ... a carrier's code is read on its own only when the carrier is all the command is
+    (f"ln -sf /bin/sh ~/bin/wc; bash -c '{_N}'", _BLOCK),
+    (f"PATH=/tmp bash -c '{_N}'", _BLOCK),
+    (f"bash -c '{_N}' & ln -sf /bin/sh ~/bin/wc", _BLOCK),
+    (f"bash -c 'ln -sf /bin/sh ~/bin/wc'; {_N}", _BLOCK),
     # ... item 84's forms only, with literal words and no file redirection (vr14 a-ln, a-cp, a-echo-redir)
     (f"npm install && {_S}", _BLOCK),
     (f"npm run dev > /tmp/log & {_S}", _BLOCK),
