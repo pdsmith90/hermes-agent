@@ -61,6 +61,9 @@ _FUNCTION_NAME_RE = re.compile(r"[a-z_][a-z0-9_-]*")
 _FUNCTION_PARENS_RE = re.compile(r"[ \t]*\([ \t]*\)")
 _DEFAULT_RE = re.compile(r"([A-Za-z_]\w*):?-([\w./,:=+%@~ -]*)")
 _SEQ_RE = re.compile(r"[ \t]*seq[ \t]+\d+(?:[ \t]+\d+)?[ \t]*")
+# A printf directive that only prints (RDMF4): no `%n` (it assigns the count so far to a name), no `*` (an argument
+# read as a number), no `%(…)T`; flags, a width and a precision in digits.
+_PRINTF_DIRECTIVE_RE = re.compile(r"%[-+ #0]*[0-9]*(?:\.[0-9]*)?[sdiuxXocbqfeEgG%]")
 _FD_RE = re.compile(r"\d+(?=[<>])")
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
 _ARITH_TOKEN_RE = re.compile(r"[ \t\n]+|0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+|\d+|([A-Za-z_]\w*)|[-+*/%<>=!&|^~?:,()\[\]]")
@@ -730,6 +733,17 @@ _REFUSED = _Refusal()
 _REF_RE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
 
 
+def _printf_format(value: str) -> bool:
+    """A format word (after quote removal) that is no option (``-v``, ``--``) and whose every ``%`` opens a directive
+    of :data:`_PRINTF_DIRECTIVE_RE`; an escape (``\\x25``) forms no directive in bash 5.3."""
+    k = value.find("%")
+    while k >= 0:
+        if (directive := _PRINTF_DIRECTIVE_RE.match(value, k)) is None:
+            return False
+        k = value.find("%", directive.end())
+    return not value.startswith("-")
+
+
 def _assignable(name: str) -> bool:
     return bool(_NAME_RE.fullmatch(name)) and name not in _BASH_VARIABLES and not name.startswith(_PROGRAM_PREFIXES)
 
@@ -856,7 +870,7 @@ class _Checker:
         if command in ("declare", "local", "typeset"):
             return self.declaration(args)
         if command in _BUILTINS:
-            if command == "printf" and args and not (args[0].literal and not args[0].value.startswith("-")):
+            if command == "printf" and args and not (args[0].literal and _printf_format(args[0].value)):
                 return False
             return all(self.word(arg) for arg in args)
         return all(word.literal for word in words) and _program_form([word.value for word in words])
@@ -1054,10 +1068,11 @@ def read_command(text: str) -> Reading | None:
 
 def first_foreign_command(text: str) -> int:
     """Where the first command of *text* starts that is not in the closed prefix grammar before a data heredoc
-    (decision 86), or the end of *text*: ``mkdir`` (``-p`` its only option), ``echo``, ``printf`` (its first word no
-    option), ``set`` with error and trace options, ``touch``, ``rm``, ``ls``, ``true`` and ``:``, joined by ``;``,
-    ``&&``, ``||``, ``|`` or a line break, with every word a literal after quote removal whose unquoted characters are
-    plain (:data:`_PLAIN_CHARS_RE`: no ``$``, backtick, glob or brace) and no redirection, group or background job."""
+    (decision 86), or the end of *text*: ``mkdir`` (``-p`` its only option), ``echo``, ``printf`` (its first word a
+    format that only prints: :func:`_printf_format`), ``set`` with error and trace options, ``touch``, ``rm``, ``ls``,
+    ``true`` and ``:``, joined by ``;``, ``&&``, ``||``, ``|`` or a line break, with every word a literal after quote
+    removal whose unquoted characters are plain (:data:`_PLAIN_CHARS_RE`: no ``$``, backtick, glob or brace) and no
+    redirection, group or background job."""
     lexer, start = _Lexer(text), 0
     try:
         while (token := lexer.peek())[0] != "end":
@@ -1082,7 +1097,7 @@ def _prefix_plain(words: list[Word]) -> bool:
         return False
     name, args = words[0].value, [word.value for word in words[1:]]
     if name == "printf":
-        return not args or not args[0].startswith("-")
+        return not args or _printf_format(args[0])
     if name == "set":
         return all(_SET_OPTION_RE.fullmatch(arg) for arg in args)
     if name == "mkdir":
