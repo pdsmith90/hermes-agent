@@ -64,6 +64,18 @@ _SEQ_RE = re.compile(r"[ \t]*seq[ \t]+\d+(?:[ \t]+\d+)?[ \t]*")
 # A printf directive that only prints (RDMF4): no `%n` (it assigns the count so far to a name), no `*` (an argument
 # read as a number), no `%(…)T`; flags, a width and a precision in digits.
 _PRINTF_DIRECTIVE_RE = re.compile(r"%[-+ #0]*[0-9]*(?:\.[0-9]*)?[sdiuxXocbqfeEgG%]")
+# Where bash keeps the text it runs, for a command that would run it again (RDMF6), and what runs a text again.
+_OWN_TEXT_RE = re.compile(r"BASH_(?:EXECUTION_STRING|COMMAND|SOURCE|ARGV)|/proc/|/dev/fd/")
+_RERUNS = frozenset({"trap", "source", "fc", "history", "exec"})
+_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "busybox"})
+_COMMAND_START = frozenset({"command", "builtin", "if", "then", "elif", "else", "while", "until", "do", "{", "!",
+                            "time"})
+# Programs that run a later word of their command as a program (not a closed list: the code a shell would run must
+# still come from somewhere, and where bash keeps the command's own text is read everywhere).
+_WRAPPERS = frozenset({"env", "nohup", "nice", "timeout", "setsid", "stdbuf", "ionice", "chrt", "taskset", "sudo",
+                       "doas", "xargs", "-exec", "-execdir", "-ok", "-okdir", "parallel", "watch", "flock", "unshare",
+                       "nsenter", "chroot", "su", "runuser", "script"})
+_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
 _FD_RE = re.compile(r"\d+(?=[<>])")
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
 _ARITH_TOKEN_RE = re.compile(r"[ \t\n]+|0[xX][0-9A-Fa-f]+|\d+#[0-9A-Za-z@_]+|\d+|([A-Za-z_]\w*)|[-+*/%<>=!&|^~?:,()\[\]]")
@@ -621,7 +633,7 @@ class Reading:
         pipeline, background, _first = self.items[k]
         # A job backgrounded anywhere in the fetch's item runs on beside what follows (RDMF3: `{ { …; } & }; ln …`).
         background = background or any(pipeline[0] <= at < pipeline[1] for at in self.ampersands)
-        everything = placed[1] or background or len(pipeline[2]) > 1
+        everything = placed[1] or background or len(pipeline[2]) > 1 or _reruns(self.text, pipeline[1])
         if everything and not self.complete:
             return False
         last = len(self.items) - 1 if everything else k
@@ -743,6 +755,55 @@ class _Refusal:
 
 _REFUSED = _Refusal()
 _REF_RE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+
+
+def _reruns(text: str, after: int) -> bool:
+    """Whether something may run the command's text again after offset *after*, once what it renamed is in place
+    (RDMF6): the text names where bash keeps that text (:data:`_OWN_TEXT_RE`) or expands ``$0`` or an indirection
+    (``${!name}``) anywhere; or after *after* ``trap``, ``source``, ``fc``, ``history`` or ``exec`` run as a command
+    (by name or after :data:`_WRAPPERS`), ``.`` or an expansion as a command name, a shell (:data:`_SHELLS`) run so
+    other than ``-c`` with literal code, ``eval`` with an expansion, or input from a descriptor above 2. Text the
+    lexer does not take counts."""
+    if _OWN_TEXT_RE.search(text):
+        return True
+    lexer, words, redirections = _Lexer(text), [], []
+    try:
+        while (token := lexer.take())[0] in ("word", "redir", "op"):
+            if token[0] == "op":
+                if _segment_reruns(words, redirections):
+                    return True
+                words, redirections = [], []
+                continue
+            word = token[3] if token[0] == "word" else token[3][2]
+            if any((e.kind == "special" and e.name == "0") or (e.kind == "other" and text.startswith("${!", e.start))
+                   for e in word.expansions):
+                return True
+            if token[1] >= after:
+                (words if token[0] == "word" else redirections).append(token[3])
+    except (Refused, RecursionError):
+        return True
+    return _segment_reruns(words, redirections)
+
+
+def _segment_reruns(words: list[Word], redirections: list) -> bool:
+    """:func:`_reruns` on the words and redirections between two operators."""
+    if any(operator == "<&" and not (target.literal and target.value in ("0", "1", "2", "-"))
+           for _fd, operator, target in redirections):
+        return True
+    position, wrapped, shell, carrier = True, False, False, False
+    for word in words:
+        if position and _ASSIGNMENT_WORD_RE.match(word.value):
+            continue
+        name, runs = word.value.rsplit("/", 1)[-1], position or wrapped
+        if (runs and name in _RERUNS) or (position and (word.expansions or word.value == ".")):
+            return True
+        shell, carrier = shell or (runs and name in _SHELLS), carrier or (runs and name == "eval")
+        wrapped = wrapped or (runs and name in _WRAPPERS)
+        position = word.plain and word.value in _COMMAND_START
+    literal = all(word.literal for word in words) and all(target.literal for _fd, _op, target in redirections)
+    if carrier and not literal:
+        return True
+    return shell and not (literal and any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word.value) for word in words))
 
 
 def _printf_format(value: str) -> bool:
