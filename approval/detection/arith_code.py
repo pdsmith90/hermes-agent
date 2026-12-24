@@ -28,17 +28,28 @@ _ARITHMETIC_OPERATORS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 _DECLARATIONS = frozenset({"declare", "local", "typeset", "readonly", "export"})
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
 _SUBSCRIPT_REF_RE = re.compile(r"\$\{[#!]?([A-Za-z_]\w*)\[")
+# The characters bash takes out of a word before the word's text is evaluated as arithmetic.
+_QUOTING_CHARS = str.maketrans("", "", "\"'\\")
+
+
+def unquoted(text: str) -> str:
+    """*text* without its quotes, backslashes and line continuations: what arithmetic evaluation may see of it."""
+    return text.replace("\\\n", "").translate(_QUOTING_CHARS)
 
 
 def arithmetic_fetch(text: str) -> int | None:
     """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None. Every
     such fetch counts, one that can print only numbers too (the fallback of group (d), item 107): a status check
-    compares a string instead."""
-    if not _FETCH_OPEN_RE.search(text) or not _MAY_EVALUATE_RE.search(text):
+    compares a string instead. Quoting hides none: the evaluator gets a word without its quotes and runs a ``$(…)``
+    in a subscript of it (``let 'a[$(curl …)]=1'``), so a span whose unquoted text spells a fetch counts too, and then
+    the span's start is the result."""
+    if not _MAY_EVALUATE_RE.search(text) or not (_FETCH_OPEN_RE.search(text) or _FETCH_OPEN_RE.search(unquoted(text))):
         return None
     spans = arithmetic_spans(text)
-    return next((fetch for fetch, _end in _fetch_starts(text, 0, len(text))
-                 if any(opened <= fetch < closed for opened, closed in spans)), None)
+    for fetch, _end in _fetch_starts(text, 0, len(text)):
+        if any(opened <= fetch < closed for opened, closed in spans):
+            return fetch
+    return next((opened for opened, closed in spans if _FETCH_OPEN_RE.search(unquoted(text[opened:closed]))), None)
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:

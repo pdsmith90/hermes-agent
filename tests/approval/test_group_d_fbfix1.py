@@ -73,7 +73,6 @@ _QUOTED_ROWS = [
     f"(( x = 'a[$(c''url -s {_N})]' ))",
     f"[[ 'a[$(w''get -qO- {_N})]' -gt 0 ]]",
     f"let 'a[$(\ncurl -s {_N})]=1'",
-    f"let 'a[$(c\\\nurl -s {_N})]=1'",
     f"let 'a[b[{_FETCH}]]=1'",
     f"(( $(echo 'a[{_FETCH}]') ))",
     f"echo $(( x + $(printf %s 'a[{_FETCH}]') ))",

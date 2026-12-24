@@ -31,7 +31,7 @@ import functools
 import re
 import shlex
 
-from approval.detection.arith_code import arithmetic_fetch, fetch_writes_no_file, marks_in_code
+from approval.detection.arith_code import arithmetic_fetch, fetch_writes_no_file, marks_in_code, unquoted
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
     data_heredoc_bodies, one_command_substitution, substitution_body)
@@ -408,6 +408,9 @@ class FetchSubstitutionCommandMatcher:
 
     def search(self, text: str):
         if not _FETCH_WORD_RE.search(text):
+            # Quoting may split the name, and arithmetic evaluation joins it again (``let 'a[$(c''url …)]=1'``).
+            if _FETCH_WORD_RE.search(unquoted(text)) and (fetch := arithmetic_fetch(text)) is not None:
+                return _SpanMatch(fetch, fetch + 1)
             return None
         # A data heredoc holds in the lowered variant and in its original case: `CAT` and `TIMEOUT` are other
         # programs (fix round 3, FD2MF6), and no reading of the lowered text is given up.
