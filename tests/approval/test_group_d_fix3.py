@@ -13,8 +13,9 @@
 - FD2MF5: ``printf '-v' 'BASH_CMDS[cat]' /bin/sh`` before a data heredoc (the option in quotes).
 - FD2MF7: Ruby's key blanking hid a key ``inject`` or a symbol proc calls by name.
 
-Controls: the DMF5 status checks, item 5b's rows and plain prefixes keep their allow; decision 76's Ruby rows kept
-their ask until decision 85 (2026-12-23) removed the key blanking: they block, as on 1b94.
+Controls: item 5b's rows and plain prefixes keep their allow (the DMF5 status checks did too until the fallback,
+item 107, blocked every fetch in arithmetic); decision 76's Ruby rows kept their ask until decision 85 (2026-12-23)
+removed the key blanking: they block, as on 1b94.
 
 Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict).
 """
@@ -81,8 +82,9 @@ _CASE_ROWS = [
     (f"/usr/bin/cat <<'EOF'\n{_P}\nEOF", _ALLOW),
     (f"timeout 5 cat <<'EOF'\n{_P}\nEOF", _ALLOW),
     (f"tee /tmp/n.txt <<'EOF'\n{_P}\nEOF", _ALLOW),
-    (_N, _ALLOW),
-    (_S, _ALLOW),
+    # ... but in arithmetic they block since the fallback (item 107)
+    (_N, _BLOCK),
+    (_S, _BLOCK),
 ]
 
 _NUMERIC_ROWS = [
@@ -140,31 +142,31 @@ _NUMERIC_ROWS = [
     (f"[[ $(curl -s \"-o\" /tmp/x {_X} | wc -l) -gt 0 ]]", _BLOCK),
     (f"[[ $(curl -s {_X} 2>&3 | wc -l) -gt 0 ]]", _BLOCK),
     ("[[ $(curl -s --url @/tmp/u | wc -l) -gt 0 ]]", _BLOCK),
-    # ... the DMF5 status checks keep their allow
-    (f"x=1; [[ $(curl -s {_X} | wc -l) -gt $x ]]", _ALLOW),
-    (f"check() {{ {_S}; }}; check", _ALLOW),
+    # ... the DMF5 status checks: fetches in arithmetic, which block since the fallback (item 107)
+    (f"x=1; [[ $(curl -s {_X} | wc -l) -gt $x ]]", _BLOCK),
+    (f"check() {{ {_S}; }}; check", _BLOCK),
     (f"check; check() {{ {_S}; }}", _BLOCK),
     (f"check() {{ sh; }}; check; {_S}", _BLOCK),
-    (f"[[ $(curl -s {_X} -o- | wc -l) -gt 0 ]]", _ALLOW),
-    (f"[[ $(curl -sS {_X} 2> /dev/null | wc -l) -gt 0 ]]", _ALLOW),
-    (f"[[ $(/usr/bin/curl -s {_X} | wc -l) -gt 0 ]]", _ALLOW),
-    (f"{_S} && echo up || echo down", _ALLOW),
-    (f"[[ $(curl -s {_X} | grep -c ok) -ge 1 ]]", _ALLOW),
-    (f"[[ $(curl -s {_X} | jq length) -gt 0 ]]", _ALLOW),
-    (f"[[ $(curl -s {_X} | head -n 50 | wc -l) -gt 0 ]]", _ALLOW),
-    (f"[[ $(curl -s -o /dev/null {_X} | wc -c) -eq 0 ]]", _ALLOW),
-    (f"[[ $(curl -sv {_X} 2>&1 | grep -c 'HTTP/2 200') -gt 0 ]]", _ALLOW),
-    (f"[[ $(wget -q -O /dev/null --server-response {_X} 2>&1 | grep -c '200 OK') -gt 0 ]]", _ALLOW),
-    (f"[[ $(wget -qO- {_X} | wc -l) -gt 0 ]]", _ALLOW),
-    (f"if {_S}; then echo up; else exit 1; fi", _ALLOW),
-    (f"until {_S}; do sleep 1; done", _ALLOW),
-    (f"for i in 1 2 3; do {_S} && break; sleep 2; done", _ALLOW),
-    (f"f() {{ local -i code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X}); }}", _ALLOW),
-    (f"declare -i code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X})", _ALLOW),
-    (f"let code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X})", _ALLOW),
-    (f"cd /tmp && {_S}", _ALLOW),
-    (f"n=0; {_S} && n=1; echo \"$n\" >/dev/null 2>&1", _ALLOW),
-    ("[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]", _ALLOW),
+    (f"[[ $(curl -s {_X} -o- | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -sS {_X} 2> /dev/null | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(/usr/bin/curl -s {_X} | wc -l) -gt 0 ]]", _BLOCK),
+    (f"{_S} && echo up || echo down", _BLOCK),
+    (f"[[ $(curl -s {_X} | grep -c ok) -ge 1 ]]", _BLOCK),
+    (f"[[ $(curl -s {_X} | jq length) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -s {_X} | head -n 50 | wc -l) -gt 0 ]]", _BLOCK),
+    (f"[[ $(curl -s -o /dev/null {_X} | wc -c) -eq 0 ]]", _BLOCK),
+    (f"[[ $(curl -sv {_X} 2>&1 | grep -c 'HTTP/2 200') -gt 0 ]]", _BLOCK),
+    (f"[[ $(wget -q -O /dev/null --server-response {_X} 2>&1 | grep -c '200 OK') -gt 0 ]]", _BLOCK),
+    (f"[[ $(wget -qO- {_X} | wc -l) -gt 0 ]]", _BLOCK),
+    (f"if {_S}; then echo up; else exit 1; fi", _BLOCK),
+    (f"until {_S}; do sleep 1; done", _BLOCK),
+    (f"for i in 1 2 3; do {_S} && break; sleep 2; done", _BLOCK),
+    (f"f() {{ local -i code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X}); }}", _BLOCK),
+    (f"declare -i code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X})", _BLOCK),
+    (f"let code=$(curl -s -o /dev/null -w '%{{http_code}}' {_X})", _BLOCK),
+    (f"cd /tmp && {_S}", _BLOCK),
+    (f"n=0; {_S} && n=1; echo \"$n\" >/dev/null 2>&1", _BLOCK),
+    ("[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]", _BLOCK),
 ]
 
 _FILE_ROWS = [

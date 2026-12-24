@@ -22,7 +22,6 @@ from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.bash_reader import listed_substitution, read_command
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
-from approval.detection.variant_case import original_case, variant_sources
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -35,35 +34,14 @@ _SUBSCRIPT_REF_RE = re.compile(r"\$\{[#!]?([A-Za-z_]\w*)\[")
 
 
 def arithmetic_fetch(text: str) -> int | None:
-    """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None. A
-    fetch that can print only numbers is data there (fix round 1 DMF5: the HTTP status check)."""
+    """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None. Every
+    such fetch counts, one that can print only numbers too (the fallback of group (d), item 107): a status check
+    compares a string instead."""
     if not _FETCH_OPEN_RE.search(text) or not _MAY_EVALUATE_RE.search(text):
         return None
     spans = arithmetic_spans(text)
-    fetches = [(fetch, end) for fetch, end in _fetch_starts(text, 0, len(text))
-               if any(opened <= fetch < closed for opened, closed in spans)]
-    if not fetches:
-        return None
-    # Each fetch is judged on the commands the variant was read from, as bash reads them (decision 82): the variant's
-    # line breaks and lowering are no bash. Every fetch the variant shows (in arithmetic or not) uses up one verified
-    # fetch of each source with the same words (:func:`_fetch_key`), one for one (RDMF1): a fetch the raw reading
-    # missed (`$(c''url …)`, a trap's or a carrier's string) finds none left. Its own body must print only numbers
-    # too, as 4c10 read it, in the case the command spells it where that is known (a floor; the source gives each
-    # `$name` its value).
-    cased, relative = original_case(text), not _CHANGES_DIRECTORY_RE.search(text.translate(_DEQUOTE))
-    needed = collections.Counter()
-    for fetch, end in _fetch_starts(text, 0, len(text)):
-        key = _fetch_key(text[fetch + 2:end - 1])
-        if key is None or not text.startswith("$(", fetch) or not all(
-                numeric_output(_NAME_REF_RE.sub("x", t[fetch + 2:end - 1]), relative) for t in (text, cased) if t):
-            return fetches[0][0]
-        needed[key] += 1
-    sources = variant_sources(text)
-    for source in sources:
-        verified = _source_verdicts(source)
-        if verified is None or any(verified[key] < count for key, count in needed.items()):
-            return fetches[0][0]
-    return None if sources else fetches[0][0]
+    return next((fetch for fetch, _end in _fetch_starts(text, 0, len(text))
+                 if any(opened <= fetch < closed for opened, closed in spans)), None)
 
 
 _NAME_REF_RE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")

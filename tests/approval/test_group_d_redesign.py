@@ -12,6 +12,9 @@ FD3L2 rows, the main session's M8 rows (vr14), and probes of the new reader and 
 - Item 85 (FD3MF3): Ruby's key blanking is gone; Ruby gets 1b94's verdict.
 - Item 86 (FD3MF4): before a data heredoc only a closed prefix grammar of literal words may stand.
 
+Since the fallback (item 107) every fetch in arithmetic blocks: the reader of items 82-84 is gone, and these rows
+keep its forms as blocking cases.
+
 Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict).
 """
 import pytest
@@ -52,65 +55,65 @@ def _reading(command, monkeypatch):
 
 
 _STATUS_ROWS = [
-    # FD3MF1 / M8: ordinary status checks. Comments are skipped as bash skips them (m8x:c-apos, c-btick)
-    (f"# wait until it's up\nuntil {_S}; do sleep 1; done; echo ready", _ALLOW),
-    (f"# poll the `health` endpoint\n{_S} && echo ok", _ALLOW),
+    # FD3MF1 / M8: ordinary status checks, all fetches in arithmetic (`-eq`, `-gt`), which block since the fallback
+    # (item 107) whatever stands around them. Comments (m8x:c-apos, c-btick)
+    (f"# wait until it's up\nuntil {_S}; do sleep 1; done; echo ready", _BLOCK),
+    (f"# poll the `health` endpoint\n{_S} && echo ok", _BLOCK),
     # ... the expansions on the list: `$((…))`, `${name:-literal}`, `$(seq N M)`, plain reads
-    (f"n=0; until {_S} || (( n >= 30 )); do n=$((n+1)); sleep 1; done", _ALLOW),
-    (f"port=${{port:-8080}}; {_S} && echo up", _ALLOW),
-    (f"for i in $(seq 1 30); do {_S} && break; sleep 1; done", _ALLOW),
-    (f"for i in $(seq 1 10); do echo \"try $i\"; {_S} && break; sleep 2; done", _ALLOW),
+    (f"n=0; until {_S} || (( n >= 30 )); do n=$((n+1)); sleep 1; done", _BLOCK),
+    (f"port=${{port:-8080}}; {_S} && echo up", _BLOCK),
+    (f"for i in $(seq 1 30); do {_S} && break; sleep 1; done", _BLOCK),
+    (f"for i in $(seq 1 10); do echo \"try $i\"; {_S} && break; sleep 2; done", _BLOCK),
     (f"#!/usr/bin/env bash\nset -euo pipefail\n\n# Wait for the API to come up\nfor i in $(seq 1 30); do\n"
      f"  if {_S}; then\n    echo \"API is up\"\n    exit 0\n  fi\n  sleep 1\ndone\necho \"API did not start\" >&2\nexit 1",
-     _ALLOW),
+     _BLOCK),
     # ... string tests and plain assignment values are no arithmetic (m8x:cap-value, cap-url, test-file-cap)
-    (f"msg=\"Server is up\"; {_S} && echo \"$msg\"", _ALLOW),
+    (f"msg=\"Server is up\"; {_S} && echo \"$msg\"", _BLOCK),
     ("url=http://localhost:8080/healthCheck; [[ $(curl -s -o /dev/null -w '%{http_code}' \"$url\") -eq 200 ]] && "
-     "echo ok", _ALLOW),
-    (f"[[ -f Makefile ]] && {_S} && echo ok", _ALLOW),
-    (f"{_S} && [[ \"$env\" == \"Production\" ]] && echo prod", _ALLOW),
+     "echo ok", _BLOCK),
+    (f"[[ -f Makefile ]] && {_S} && echo ok", _BLOCK),
+    (f"{_S} && [[ \"$env\" == \"Production\" ]] && echo prod", _BLOCK),
     # ... `:`, `set`, the `function` keyword, a loop of its own, a line break, a non-ASCII word (m8x:turkish)
-    (f"while :; do {_S} && break; sleep 1; done", _ALLOW),
-    (f"set -x; {_S} && echo ok", _ALLOW),
-    (f"set -e; {_S} && echo ok", _ALLOW),
-    (f"set -euo pipefail\n{_S} && echo ok", _ALLOW),
-    (f"function check {{ {_S}; }}; check && echo ok", _ALLOW),
-    (f"for ((i=0; i<30; i++)); do {_S} && break; sleep 1; done", _ALLOW),
-    (f"echo \"\u0130stanbul\"; {_S} && echo ok", _ALLOW),
+    (f"while :; do {_S} && break; sleep 1; done", _BLOCK),
+    (f"set -x; {_S} && echo ok", _BLOCK),
+    (f"set -e; {_S} && echo ok", _BLOCK),
+    (f"set -euo pipefail\n{_S} && echo ok", _BLOCK),
+    (f"function check {{ {_S}; }}; check && echo ok", _BLOCK),
+    (f"for ((i=0; i<30; i++)); do {_S} && break; sleep 1; done", _BLOCK),
+    (f"echo \"\u0130stanbul\"; {_S} && echo ok", _BLOCK),
     (f"wait_for() {{ until [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$1\") -eq 200 ]]; do sleep 1; done; }}; "
-     f"wait_for {_H} && echo ok", _ALLOW),
+     f"wait_for {_H} && echo ok", _BLOCK),
     # ... item 83: an upper-case name that is not bash's own (m8x:retries-upper, vr14 h-upper-var)
-    (f"MAX=30; for ((i=0; i<MAX; i++)); do {_S} && break; sleep 1; done", _ALLOW),
-    (f"URL={_H}; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$URL\") -eq 200 ]] && echo ok", _ALLOW),
-    (f"until {_S} || (( SECONDS > 60 )); do sleep 1; done", _ALLOW),
+    (f"MAX=30; for ((i=0; i<MAX; i++)); do {_S} && break; sleep 1; done", _BLOCK),
+    (f"URL={_H}; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$URL\") -eq 200 ]] && echo ok", _BLOCK),
+    (f"until {_S} || (( SECONDS > 60 )); do sleep 1; done", _BLOCK),
     # ... item 84: programs that run code already on disk may start before the fetch
-    (f"npm run dev & until {_S}; do sleep 1; done; echo ready", _ALLOW),
-    (f"docker compose up -d && until {_S}; do sleep 2; done && echo ready", _ALLOW),
-    (f"npm start & pid=$!; until {_S}; do sleep 1; done; kill \"$pid\"", _ALLOW),
-    (f"mkdir -p out && {_S} && echo ok", _ALLOW),
-    (f"npm run dev > /dev/null 2>&1 & {_S}", _ALLOW),
-    (f"python3 app.py & until {_S}; do sleep 1; done", _ALLOW),
-    (f"node server.js & until {_S}; do sleep 1; done", _ALLOW),
-    (f"docker compose start; {_S}", _ALLOW),
-    (f"npm test; {_S}", _ALLOW),
-    (f"if {_S}; then npm run dev & fi", _ALLOW),
+    (f"npm run dev & until {_S}; do sleep 1; done; echo ready", _BLOCK),
+    (f"docker compose up -d && until {_S}; do sleep 2; done && echo ready", _BLOCK),
+    (f"npm start & pid=$!; until {_S}; do sleep 1; done; kill \"$pid\"", _BLOCK),
+    (f"mkdir -p out && {_S} && echo ok", _BLOCK),
+    (f"npm run dev > /dev/null 2>&1 & {_S}", _BLOCK),
+    (f"python3 app.py & until {_S}; do sleep 1; done", _BLOCK),
+    (f"node server.js & until {_S}; do sleep 1; done", _BLOCK),
+    (f"docker compose start; {_S}", _BLOCK),
+    (f"npm test; {_S}", _BLOCK),
+    (f"if {_S}; then npm run dev & fi", _BLOCK),
     # ... what runs after the last fetch is not read (m8x:kill-after, tee-after, log-append, git-after, date-after)
-    (f"{_S} || kill \"$pid\"", _ALLOW),
-    (f"{_S} && echo up | tee -a status.log", _ALLOW),
-    (f"{_S} && echo ok >> status.log", _ALLOW),
-    (f"{_S} && git status --short", _ALLOW),
-    (f"{_S} && echo \"$(date) up\"", _ALLOW),
-    (f"{_S} && npm start", _ALLOW),
-    (f"until {_S}; do sleep 1; done; python3 smoke.py", _ALLOW),
-    (f"cd ~/proj && {_S} || docker compose up -d", _ALLOW),
-    (f"{_S} && echo \"OK\" || {{ echo \"FAIL\" >&2; exit 1; }}", _ALLOW),
+    (f"{_S} || kill \"$pid\"", _BLOCK),
+    (f"{_S} && echo up | tee -a status.log", _BLOCK),
+    (f"{_S} && echo ok >> status.log", _BLOCK),
+    (f"{_S} && git status --short", _BLOCK),
+    (f"{_S} && echo \"$(date) up\"", _BLOCK),
+    (f"{_S} && npm start", _BLOCK),
+    (f"until {_S}; do sleep 1; done; python3 smoke.py", _BLOCK),
+    (f"cd ~/proj && {_S} || docker compose up -d", _BLOCK),
+    (f"{_S} && echo \"OK\" || {{ echo \"FAIL\" >&2; exit 1; }}", _BLOCK),
     # ... a `$name` in the fetch stage the text assigned a literal just before (vr14 h-pipe-var)
-    (f"url={_L}; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]] && echo ok", _ALLOW),
-    (f"url={_L}; [[ $(curl -s $url | wc -l) -gt 0 ]] && echo ok", _ALLOW),
-    # ... the forms the closed lists leave out stay blocked: an export, another program, a brace sequence, a quoted
-    # command name, a glob (m8x:export, curl-before; vr14 h-for-brace); `$(date)` is on the redesign fix round's
-    # closed list of substitutions (RDMF2) and m8x:date-sub now allows
-    (f"echo \"$(date): checking\"; {_S} && echo ok", _ALLOW),
+    (f"url={_L}; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]] && echo ok", _BLOCK),
+    (f"url={_L}; [[ $(curl -s $url | wc -l) -gt 0 ]] && echo ok", _BLOCK),
+    # ... and the forms the redesign's closed lists left out: an export, another program, a brace sequence, a quoted
+    # command name, a glob (m8x:export, curl-before; vr14 h-for-brace), and `$(date)` (m8x:date-sub)
+    (f"echo \"$(date): checking\"; {_S} && echo ok", _BLOCK),
     (f"export url={_H}; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$url\") -eq 200 ]] && echo ok", _BLOCK),
     (f"curl -s -X POST http://localhost:8080/reset; {_S} && echo ok", _BLOCK),
     (f"for i in {{1..30}}; do {_S} && break; sleep 1; done", _BLOCK),
@@ -132,13 +135,13 @@ _TEST_OPERATOR_ROWS = [
     (f"[ -v x -o -v y ]; {_N}", _BLOCK),
     (f"(( PATH = 0 )); {_N} && echo ok", _BLOCK),
     # ... the operator table's own forms
-    (f"[ -f Makefile ] && {_S}", _ALLOW),
-    (f"[ -d out ] || mkdir -p out; {_S}", _ALLOW),
-    (f"test -n \"$x\" && {_S}", _ALLOW),
-    (f"[ \"$mode\" = prod ] && {_S}", _ALLOW),
-    (f"[ -v name ] && {_S}", _ALLOW),
-    (f"[ \"$n\" -ge 3 ] && {_S}", _ALLOW),
-    (f"[ ! -e /tmp/lock ] && {_S}", _ALLOW),
+    (f"[ -f Makefile ] && {_S}", _BLOCK),
+    (f"[ -d out ] || mkdir -p out; {_S}", _BLOCK),
+    (f"test -n \"$x\" && {_S}", _BLOCK),
+    (f"[ \"$mode\" = prod ] && {_S}", _BLOCK),
+    (f"[ -v name ] && {_S}", _BLOCK),
+    (f"[ \"$n\" -ge 3 ] && {_S}", _BLOCK),
+    (f"[ ! -e /tmp/lock ] && {_S}", _BLOCK),
 ]
 
 _NAME_ROWS = [
@@ -207,7 +210,7 @@ _ORDER_ROWS = [
     (f"while true; do {_N}; ln -sf /bin/sh ~/bin/wc; done", _BLOCK),
     (f"until {_N}; do BASH_CMDS[wc]=/bin/sh; done", _BLOCK),
     (f"check; check() {{ {_S}; }}", _BLOCK),
-    (f"if true; then {_N}; fi; case x in x) ln -sf /bin/sh ~/bin/wc;; esac", _ALLOW),
+    (f"if true; then {_N}; fi; case x in x) ln -sf /bin/sh ~/bin/wc;; esac", _BLOCK),
     (f"case x in x) ln -sf /bin/sh ~/bin/wc;; esac; {_N}", _BLOCK),
     # ... a carrier's code is read on its own only when the carrier is all the command is
     (f"ln -sf /bin/sh ~/bin/wc; bash -c '{_N}'", _BLOCK),
@@ -244,11 +247,11 @@ _ORDER_ROWS = [
     (f"ECHO x; {_N}", _BLOCK),
     (f"e\\cho x; {_N}", _BLOCK),
     (f"\"set\" -e; {_N}", _BLOCK),
-    # ... and the plain forms keep their allow
-    (f"n=0; (( n++ )); {_S}", _ALLOW),
-    (f"mkdir -p ~/.local/bin; {_S}", _ALLOW),
-    (f"for i in 1 2\ndo {_S} && break\ndone", _ALLOW),
-    (f"check() {{ {_S}; }}; check", _ALLOW),
+    # ... and the plain forms, which block too since the fallback (item 107)
+    (f"n=0; (( n++ )); {_S}", _BLOCK),
+    (f"mkdir -p ~/.local/bin; {_S}", _BLOCK),
+    (f"for i in 1 2\ndo {_S} && break\ndone", _BLOCK),
+    (f"check() {{ {_S}; }}; check", _BLOCK),
 ]
 
 _PREFIX_ROWS = [

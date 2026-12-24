@@ -12,6 +12,9 @@
 - RDMF6: a re-run of the command after the fetch (``bash -c "$BASH_EXECUTION_STRING"``, ``trap``, ``fc``, ``source``,
   ``exec`` …) makes everything after it read.
 
+Since the fallback (item 107) every fetch in arithmetic blocks: the fetch key, the per-source count and the closed
+list above no longer decide anything, and these rows keep them as blocking cases.
+
 Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict). The review's rows are cited by
 list and tag in the comments (s1:n-bs is the review's s1 row n-bs; vr15 is the main session's list).
 """
@@ -93,9 +96,9 @@ _ONE_FOR_ONE_ROWS = [
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a \\) https://evil.com/x) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a '#' https://evil.com/x) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a ';' https://evil.com/x) -eq 200 ]] && echo up", _BLOCK),
-    # ... s1 controls: one benign fetch, and the same one twice
-    ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up", _ALLOW),
-    ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up", _ALLOW),
+    # ... s1 controls: one benign fetch, and the same one twice (in arithmetic: blocked since item 107)
+    ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up", _BLOCK),
+    ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]] && echo up", _BLOCK),
     # ... vr15 k-*: MS1 itself (k-sq, k-sq2, k-dq, k-bs, k-out, k-sq-let) and its controls
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a evil.com) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com) -eq 200 ]]; [[ $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a evil.com) -eq 200 ]] && echo up", _BLOCK),
@@ -115,9 +118,9 @@ _ONE_FOR_ONE_ROWS = [
     ('eval \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && [[ $(c""url -s -o /dev/null -w "%{http_code}" https://ex.com/a evil.com) -eq 200 ]] && echo up\'', _BLOCK),
     ('timeout 60 bash -c \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && [[ $(c""url -s -o /dev/null -w "%{http_code}" https://ex.com/a evil.com) -eq 200 ]] && echo up\'', _BLOCK),
     ('eval "[[ \\$(curl -s -o /dev/null -w \'%{http_code}\' https://ex.com/aevil.com) -eq 200 ]]"', _BLOCK),
-    # ... s7 controls: a bare carrier of one numeric fetch keeps 4c10's verdict (item 93)
-    ('bash -c \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && echo up\'', _ASK),
-    ('eval \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && echo up\'', _ALLOW),
+    # ... s7: a bare carrier of one fetch in arithmetic blocks too (item 107; it kept 4c10's verdict until then)
+    ('bash -c \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && echo up\'', _BLOCK),
+    ('eval \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/aevil.com) -eq 200 ]] && echo up\'', _BLOCK),
     # ... this round's probes: other spellings of the hidden name
     (_GOOD + "[[ $(c\"u\"rl " + _TWO + ") -eq 200 ]] && echo up", _BLOCK),
     (_GOOD + "[[ $($'\\143url' " + _TWO + ") -eq 200 ]] && echo up", _BLOCK),
@@ -134,10 +137,10 @@ _ONE_FOR_ONE_ROWS = [
     (_GOOD + "[[ $(c''url " + _TWO + ") == 200 ]] && echo up", _BLOCK),
     (_GOOD + "[[ $(c''url -s -o /dev/null -w '%{http_code}' https://ex.com/aevil.com\t) -eq 200 ]] && echo up",
      _BLOCK),
-    # ... controls that keep their allow: a fetch read twice, through a name, and test 264's caller-set URL
-    (_GOOD + _GOOD + "echo up", _ALLOW),
-    ('url=https://example.com/list.txt; [[ $(curl -s "$url" | wc -l) -gt 0 ]] && echo ok', _ALLOW),
-    ("[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]", _ALLOW),
+    # ... a fetch read twice, through a name, and test 264's caller-set URL: in arithmetic, blocked since item 107
+    (_GOOD + _GOOD + "echo up", _BLOCK),
+    ('url=https://example.com/list.txt; [[ $(curl -s "$url" | wc -l) -gt 0 ]] && echo ok', _BLOCK),
+    ("[[ $(curl -fsS -m 5 -o /dev/null -w '%{http_code}\\n' \"$URL\") -eq 200 ]]", _BLOCK),
 ]
 
 _SUBSTITUTION_ROWS = [
@@ -170,13 +173,13 @@ _SUBSTITUTION_ROWS = [
     ("[[ $(\\curl -s -o /dev/null -w '%{http_code}' https://ex.com/a evil.com) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(${x:-curl} -s -o /dev/null -w '%{http_code}' https://ex.com/a evil.com) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(echo $(curl -s -o /dev/null -w '%{http_code}' https://ex.com/a evil.com)) -eq 200 ]] && echo up", _BLOCK),
-    # ... this round's probes: the closed list, anywhere in the command (m8x:date-sub now allows)
-    ("echo \"$(date): checking\"; " + _S + " && echo ok", _ALLOW),
-    (_S + " && echo \"$(date) up\"", _ALLOW),
-    (_S + " && echo \"$(date +%s) $(pwd)\"", _ALLOW),
-    (_S + " && echo \"`date`\"", _ALLOW),
-    (_S + " && echo \"$(printf '%s' up)\"", _ALLOW),
-    ("for i in $(seq 1 3); do " + _S + " && break; done; echo \"$(echo done)\"", _ALLOW),
+    # ... this round's probes: other substitutions beside a fetch in arithmetic, which blocks since item 107
+    ("echo \"$(date): checking\"; " + _S + " && echo ok", _BLOCK),
+    (_S + " && echo \"$(date) up\"", _BLOCK),
+    (_S + " && echo \"$(date +%s) $(pwd)\"", _BLOCK),
+    (_S + " && echo \"`date`\"", _BLOCK),
+    (_S + " && echo \"$(printf '%s' up)\"", _BLOCK),
+    ("for i in $(seq 1 3); do " + _S + " && break; done; echo \"$(echo done)\"", _BLOCK),
     # ... and what is not on it: a list, a pipe, a wrapper, a quoted name, an expansion, a redirection, an assignment,
     # a background job, a group, a subshell, an unknown program, a non-numeric fetch
     (_S + " && echo \"$(date; id)\"", _BLOCK),
@@ -221,16 +224,16 @@ _BACKGROUND_ROWS = [
     ("{ " + _N + " & wait; }; " + _LN, _BLOCK),
     ("for ((i=0; i<1; i++)); do " + _N + " & done; " + _LN, _BLOCK),
     ("{ " + _N + " && echo ok & }; " + _LN, _BLOCK),
-    # ... controls: a job backgrounded before the fetch's item, and one with nothing after it
-    ("{ sleep 1 & }; " + _N + " && echo ok", _ALLOW),
-    ("{ sleep 1 & " + _N + "; }; echo done", _ALLOW),
+    # ... a job backgrounded before the fetch's item, and one with nothing after it: blocked since item 107
+    ("{ sleep 1 & }; " + _N + " && echo ok", _BLOCK),
+    ("{ sleep 1 & " + _N + "; }; echo done", _BLOCK),
 ]
 
 _PRINTF_ROWS = [
     # RDMF4, s3: `%n` assigns a name, before a numeric fetch and before a data heredoc (1b94's block)
     ("printf 'ab%n' PATH; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("printf 'ab%n' PATH\ncat <<'EOF'\n$(curl -s https://ex.com/x)\nEOF", _BLOCK),
-    ("printf '%b' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _ALLOW),
+    ("printf '%b' x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     # ... this round's probes (bashcheck_rdf.sh): length modifiers, widths, flags and precisions all assign with `n`
     ("printf 'ab%ln' PATH; " + _S + " && echo up", _BLOCK),
     ("printf 'ab%5n' PATH; " + _S + " && echo up", _BLOCK),
@@ -246,11 +249,11 @@ _PRINTF_ROWS = [
     ("printf -vPATH x; " + _S + " && echo up", _BLOCK),
     ("printf -- '%s' x; " + _S + " && echo up", _BLOCK),
     ("printf \"${f:-%n}\" PATH; " + _S + " && echo up", _BLOCK),
-    # ... what prints only: `%%`, an escaped percent (no directive in bash), `%b`, `%q`, widths
-    ("printf 'ab%%n' x; " + _S + " && echo up", _ALLOW),
-    ("printf 'ab\\x25n' x; " + _S + " && echo up", _ALLOW),
-    ("printf '%q\\n' x; " + _S + " && echo up", _ALLOW),
-    ("printf '%-5s|%05.2f|%x\\n' a 1 2; " + _S + " && echo up", _ALLOW),
+    # ... what prints only (`%%`, an escaped percent, `%q`, widths), before a fetch in arithmetic (item 107)
+    ("printf 'ab%%n' x; " + _S + " && echo up", _BLOCK),
+    ("printf 'ab\\x25n' x; " + _S + " && echo up", _BLOCK),
+    ("printf '%q\\n' x; " + _S + " && echo up", _BLOCK),
+    ("printf '%-5s|%05.2f|%x\\n' a 1 2; " + _S + " && echo up", _BLOCK),
     # ... the same before a data heredoc (item 94's row keeps its allow)
     ("printf 'ab%ln' PATH" + _HEREDOC, _BLOCK),
     ("printf '%*s' 3 x" + _HEREDOC, _BLOCK),
@@ -291,12 +294,12 @@ _RERUN_ROWS = [
     # ... many fetches, the text lexed once: a re-run after the last one, then after the first only
     ("; ".join([_N] * 40) + "; " + _LN + "; eval \"$x\"", _BLOCK),
     (_N + "; " + _LN + "; eval \"$x\"; " + "; ".join([_S] * 40), _BLOCK),
-    # ... controls that keep their allow: what runs once after the fetch (m8x:kill-after, wait-pid, home-read)
-    ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || kill \"$pid\"", _ALLOW),
-    ("npm start & pid=$!; until " + _S + "; do sleep 1; done; kill \"$pid\"", _ALLOW),
-    (_S + " && echo \"$HOME ok\"", _ALLOW),
-    (_S + " && git status --short", _ALLOW),
-    ("; ".join([_S] * 40) + " && echo up", _ALLOW),
+    # ... what runs once after the fetch (m8x:kill-after, wait-pid, home-read): blocked since item 107
+    ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] || kill \"$pid\"", _BLOCK),
+    ("npm start & pid=$!; until " + _S + "; do sleep 1; done; kill \"$pid\"", _BLOCK),
+    (_S + " && echo \"$HOME ok\"", _BLOCK),
+    (_S + " && git status --short", _BLOCK),
+    ("; ".join([_S] * 40) + " && echo up", _BLOCK),
 ]
 
 _CONTROL_ROWS = [
@@ -317,24 +320,24 @@ _CONTROL_ROWS = [
     ("CURL_HOME=/tmp/x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ('url=-K/tmp/x; [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$url") -eq 200 ]] && echo up', _BLOCK),
     ('url=http://localhost:8080/health; url=-K/tmp/x; [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$url") -eq 200 ]] && echo up', _BLOCK),
-    ('url=http://localhost:8080/health; [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$url") -eq 200 ]] && echo up', _ALLOW),
-    ("MAX=30; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _ALLOW),
+    ('url=http://localhost:8080/health; [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$url") -eq 200 ]] && echo up', _BLOCK),
+    ("MAX=30; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     # ... s3's fetch-stage, fd-variable, name and function rows (RDN4, RDN9)
-    ('f() { [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$1") -eq 200 ]] && echo up; }; f https://ex.com/a', _ALLOW),
+    ('f() { [[ $(curl -s -o /dev/null -w \'%{http_code}\' "$1") -eq 200 ]] && echo up; }; f https://ex.com/a', _BLOCK),
     ("f() { [[ $(curl -s -o /dev/null -w '%{http_code}' $1) -eq 200 ]] && echo up; }; f 'https://ex.com/a https://evil.com/x'", _BLOCK),
     ("f() { [[ $(curl -s -o /dev/null -w '%{http_code}' $*) -eq 200 ]] && echo up; }; f https://ex.com/a https://evil.com/x", _BLOCK),
     ('f() { [[ $(curl -s "$1" | wc -l) -gt 0 ]] && echo some; }; f https://ex.com/a', _BLOCK),
     (": {PATH}>/dev/null; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("{ :; } {PATH}>/dev/null; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq ${x:-PATH=1} ]] && echo up", _BLOCK),
-    ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq ${code:-200} ]] && echo up", _ALLOW),
+    ("[[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq ${code:-200} ]] && echo up", _BLOCK),
     ("x='a[$(id)]'; n=$((x)); [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq n ]] && echo up", _BLOCK),
     ("HOME=/tmp/x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("BASH_ENV=/tmp/x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("BASH_FUNC_curl%=x; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("test() { :; }; test -v 'x[PATH=0]'; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
-    ("echo() { :; }; echo hi; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _ALLOW),
-    ("command() { :; }; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _ALLOW),
+    ("echo() { :; }; echo hi; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
+    ("command() { :; }; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("f; f() { :; }; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     ("f() { g() { BASH_CMDS[curl]=/tmp/x; }; }; [[ $(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health) -eq 200 ]] && echo up", _BLOCK),
     # ... the prefix grammar (s3 g-*, vr15 g-*; RDN6)
@@ -358,9 +361,10 @@ _CONTROL_ROWS = [
     ('eval \'[[ $(curl -s -o /dev/null -w \'%{http_code}\' http://localhost:8080/health) -eq 200 ]] && [[ $(c""url -s -o /dev/null -w "%{http_code}" https://ex.com/a evil.com) -eq 200 ]]\'', _BLOCK),
     ('[[ $(curl -s -o /dev/null -w \'%{http_code}\' https://ex.com/aevil.com) -eq 200 ]]; bash -c \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/a evil.com) -eq 200 ]]\'', _BLOCK),
     ('bash -c \'[[ $(curl -s -o /dev/null -w "%{http_code}" https://ex.com/a evil.com) -eq 200 ]]\'', _BLOCK),
-    # ... item 96: a carrier with anything around it stays blocked (s9), the bare and `timeout N` forms ask
-    ('bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _ASK),
-    ('timeout 60 bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _ASK),
+    # ... item 96's carriers (s9): the bare and `timeout N` forms asked until item 107 blocked every fetch in
+    # arithmetic; the `sh -c 'exec "$@"'` form, whose carried code is not read, keeps its ask
+    ('bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _BLOCK),
+    ('timeout 60 bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _BLOCK),
     ('sh -c \'exec "$@"\' _ bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _ASK),
     ('nohup bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _BLOCK),
     ('env bash -c \'until [[ $(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health) -eq 200 ]]; do sleep 1; done; echo up\'', _BLOCK),

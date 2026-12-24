@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.variant_case import _lower_preserving_flags, note_source  # the first re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
-    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command)
+    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason)
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, _eval_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
@@ -2336,7 +2336,7 @@ def _detect_remote_exec(command: str, depth: int) -> tuple:
         command_lower = _lower_preserving_flags(command_variant)
         for pattern_re, description in _REMOTE_EXEC_PATTERNS_COMPILED:
             if pattern_re.search(command_lower):
-                return (True, description)
+                return (True, finding_reason(command_lower, description))
     spliced, unbalanced = _carried_command_text(command)
     for text in dict.fromkeys((*unbalanced, *((spliced,) if spliced != command else ()))):
         # Every floor rule needs a fetch, so text that cannot spell one (outside comments) is not read again.

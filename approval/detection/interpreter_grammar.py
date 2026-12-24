@@ -56,6 +56,18 @@ GRAMMAR_PIPE_RULE = "interpreter grammar: remote text piped to the program"
 GRAMMAR_PROCSUB_RULE = "interpreter grammar: remote script as a process substitution"
 GRAMMAR_CODE_VALUE_RULE = "interpreter grammar: remote code as an option value"
 FETCH_SUBST_COMMAND_RULE = "command word is a fetch's command substitution"
+_SUBSTITUTION_DESCRIPTION = "execute remote content via command substitution"
+# What the reason of a fetch in arithmetic adds to that description (item 107): the form a status check takes.
+_STATUS_HINT = (". To check an HTTP status, compare it as a string instead, for example "
+                "[[ \"$(curl -s -o /dev/null -w '%{http_code}' URL)\" == 200 ]] or [ \"$(curl …)\" = 200 ]")
+
+
+def finding_reason(text: str, description: str) -> str:
+    """The reason the remote-exec floor gives for its finding *description* on the variant *text*: a fetch that
+    stands in arithmetic adds how to check a status."""
+    if description == _SUBSTITUTION_DESCRIPTION and arithmetic_fetch(text) is not None:
+        return description + _STATUS_HINT
+    return description
 
 
 class Reading:
@@ -766,8 +778,8 @@ def _in_array_list(regions: list, position: int) -> bool:
 GRAMMAR_REMOTE_EXEC_RULES = (
     (GRAMMAR_PIPE_RULE, "pipe remote content to an interpreter"),
     (GRAMMAR_PROCSUB_RULE, "execute remote script via process substitution"),
-    (GRAMMAR_CODE_VALUE_RULE, "execute remote content via command substitution"),
-    (FETCH_SUBST_COMMAND_RULE, "execute remote content via command substitution"),
+    (GRAMMAR_CODE_VALUE_RULE, _SUBSTITUTION_DESCRIPTION),
+    (FETCH_SUBST_COMMAND_RULE, _SUBSTITUTION_DESCRIPTION),
 )
 GRAMMAR_MATCHERS = {
     GRAMMAR_PIPE_RULE: GrammarPipeMatcher,
