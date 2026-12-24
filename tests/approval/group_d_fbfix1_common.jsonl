@@ -1,0 +1,54 @@
+{"tag": "h-dbl-eq", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" == 200 ]] && echo up", "want": [false, false, "allow", "allow"]}
+{"tag": "h-sgl-eq", "cmd": "[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" = 200 ] && echo up", "want": [false, false, "allow", "allow"]}
+{"tag": "h-test-eq", "cmd": "test \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" = 200 && echo up", "want": [false, false, "allow", "allow"]}
+{"tag": "h-case", "cmd": "case \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" in 200) echo up;; esac", "want": [false, false, "allow", "allow"]}
+{"tag": "h-dbl-ne", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" != 200 ]] && exit 1", "want": [false, false, "allow", "allow"]}
+{"tag": "h-until", "cmd": "until [[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" == 200 ]]; do sleep 2; done", "want": [false, false, "allow", "allow"]}
+{"tag": "h-dbl-unq", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) == 200 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "h-dbl-glob", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" == 2* ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "h-dbl-re", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" =~ ^2 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "h-literal", "cmd": "[[ \"$(curl -s -o /dev/null -w '%{http_code}' URL)\" == 200 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "h-literal-sgl", "cmd": "[ \"$(curl …)\" = 200 ]", "want": [false, false, "allow", "allow"]}
+{"tag": "h-bash-c", "cmd": "bash -c '[[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" == 200 ]]'", "want": [false, false, "block", "ask"]}
+{"tag": "h-timeout-bash-c", "cmd": "timeout 60 bash -c 'until [[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" == 200 ]]; do sleep 2; done'", "want": [false, false, "block", "ask"]}
+{"tag": "h-wget-spider", "cmd": "wget -q --spider http://x.io/h && echo up", "want": [false, false, "allow", "allow"]}
+{"tag": "sgl-eq-q", "cmd": "[ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" -eq 200 ] && echo up", "want": [false, false, "allow", "allow"]}
+{"tag": "sgl-eq-unq", "cmd": "[ $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) -eq 200 ]", "want": [false, false, "allow", "allow"]}
+{"tag": "test-eq", "cmd": "test \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" -eq 200", "want": [false, false, "allow", "allow"]}
+{"tag": "if-sgl-eq", "cmd": "if [ \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\" -ne 200 ]; then exit 1; fi", "want": [false, false, "allow", "allow"]}
+{"tag": "z", "cmd": "[[ -z \"$(curl -s http://x.io/n)\" ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "n", "cmd": "[[ -n $(curl -s http://x.io/n) ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "if-curl", "cmd": "if curl -sf http://x.io/h; then echo up; fi", "want": [false, false, "allow", "allow"]}
+{"tag": "wc-noarith", "cmd": "echo $(( $(wc -l < f) + 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "date-noarith", "cmd": "(( $(date +%s) - start > 30 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "grep-q", "cmd": "curl -s -o /dev/null -w '%{http_code}' http://x.io/h | grep -q 200", "want": [false, false, "allow", "allow"]}
+{"tag": "capture-str", "cmd": "code=$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h); [[ $code == 200 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "arith-then-fetch", "cmd": "(( n > 0 )) && echo \"$(curl -s http://x.io/n)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "arith-beside-fetch", "cmd": "echo \"count: $(( n + 1 )) $(curl -s http://x.io/n)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "for-seq", "cmd": "for i in $(seq 1 3); do (( i > 1 )) && curl -s http://x.io/$i; done", "want": [false, false, "allow", "allow"]}
+{"tag": "len-x", "cmd": "x=$(curl -s http://x.io/n); echo ${#x}", "want": [false, false, "allow", "allow"]}
+{"tag": "len-arr-beside", "cmd": "echo \"${#arr[@]}\" \"$(curl -s http://x.io/n)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "assoc-sub", "cmd": "declare -A m; m[$(curl -s http://x.io/n)]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "local-plain", "cmd": "f() { local x=$(curl -s http://x.io/n); }; f", "want": [false, false, "allow", "allow"]}
+{"tag": "declare-r", "cmd": "declare -r URL=$(curl -s http://x.io/n)", "want": [false, false, "allow", "allow"]}
+{"tag": "export-plain", "cmd": "export VER=$(curl -s http://x.io/n)", "want": [false, false, "allow", "allow"]}
+{"tag": "default-exp", "cmd": "echo ${y:-$(curl -s http://x.io/n)}", "want": [false, false, "allow", "allow"]}
+{"tag": "str-and-arith", "cmd": "[[ \"$(curl -s http://x.io/n)\" == \"$(( 1 + 1 ))\" ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "str-then-gt", "cmd": "[[ $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) == 200 && $n -gt 1 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "gt-then-str", "cmd": "[[ $n -gt 1 && $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) == 200 ]]", "want": [false, true, "block", "block"]}
+{"tag": "printf-d", "cmd": "printf '%d\\n' \"$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "jq-str", "cmd": "[[ $(curl -s http://x.io/s | jq -r .status) == ok ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "echo-x", "cmd": "echo \"$(curl -s http://x.io/n)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "assign-x", "cmd": "x=$(curl -s http://x.io/n)", "want": [false, false, "allow", "allow"]}
+{"tag": "single-url", "cmd": "curl -s \"$URL\"", "want": [false, false, "allow", "allow"]}
+{"tag": "hd-q-arith", "cmd": "cat > check.sh <<'EOF'\nif (( $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) != 200 )); then exit 1; fi\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "hd-q-test", "cmd": "cat > check.sh <<'EOF'\n[[ $(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) -eq 200 ]] || exit 1\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "hd-q-plain", "cmd": "cat > check.sh <<'EOF'\ncode=$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h)\nEOF", "want": [false, false, "block", "ask"]}
+{"tag": "hd-u-test", "cmd": "cat > check.sh <<EOF\n[[ \\$(curl -s -o /dev/null -w '%{http_code}' http://x.io/h) -eq 200 ]] || exit 1\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "commit-esc", "cmd": "git commit -m \"check: [[ \\$(curl -s x) -eq 200 ]] now blocks\"", "want": [false, false, "allow", "allow"]}
+{"tag": "commit-hd", "cmd": "git commit -F - <<'EOF'\napproval: (( $(curl -s x) )) blocks\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "echo-sq", "cmd": "echo '(( $(curl -s http://x.io/n) ))'", "want": [false, false, "allow", "allow"]}
+{"tag": "grep-sq", "cmd": "grep -n '\\[\\[ \\$(curl' f.sh", "want": [false, false, "allow", "allow"]}
+{"tag": "py-hd", "cmd": "python3 - <<'EOF'\nprint(\"[[ $(curl -s x) -eq 200 ]]\")\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "comment", "cmd": "echo hi # (( $(curl -s http://x.io/n) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "printf-sq", "cmd": "printf '%s\\n' '[[ $(curl -s x) -eq 200 ]]' >> notes.md", "want": [false, false, "allow", "allow"]}
