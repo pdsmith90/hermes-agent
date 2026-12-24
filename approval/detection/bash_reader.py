@@ -7,8 +7,8 @@ text this reader does not take raises :class:`Refused`, and both callers fail cl
 
 :func:`read_command` reads the commands that may run before a numeric fetch (decision 82): the top-level items (split
 at ``;``, ``&&``, ``||`` and a line break) from the start through the fetch's own, all of the text when that item is
-backgrounded or piped or a function body holds the fetch, and each item whole (a loop or ``if`` around the fetch
-too). What runs there must be on :data:`_BUILTINS`, the item-84 program forms, ``set`` with error and trace options,
+backgrounded (a ``&`` at any depth in it too) or piped or a function body holds the fetch, and each item whole (a loop
+or ``if`` around the fetch too). What runs there must be on :data:`_BUILTINS`, the item-84 program forms, ``set`` with error and trace options,
 ``[`` / ``test`` with :data:`_UNARY` and :data:`_BINARY`, ``[[ … ]]``, ``(( … ))``, ``let``, ``declare -i``, a loop,
 a group, or a function defined before (its body read too), with literal words and the read-only expansions of
 :meth:`_Checker.expansion`. Names are read as arithmetic only where bash evaluates it (:meth:`_Checker.arith_raw`),
@@ -372,6 +372,7 @@ class _Parser:
         self.text, self.lex, self.depth, self.functions, self.last = text, _Lexer(text), 0, 0, 0
         self.complete = True
         self.substitutions: dict[int, tuple[int, bool]] = {}  # each `$(…)` read: start -> (end, in a function body)
+        self.ampersands: list[int] = []  # where each `&` that ends a list stands, at any depth (RDMF3)
 
     def take(self):
         token = self.lex.take()
@@ -420,6 +421,8 @@ class _Parser:
         terminator = None
         if (token := self.lex.peek())[0] == "op" and token[3] in (";", "&", "\n"):
             terminator = self.take()[3]
+            if terminator == "&":
+                self.ampersands.append(token[1])
         return pipelines, terminator
 
     def newlines(self) -> None:
@@ -593,7 +596,7 @@ class Reading:
     def __init__(self, text: str):
         parser = _Parser(text)
         self.text, self.items, self.substitutions = text, parser.program(), parser.substitutions
-        self.complete, self._checker = parser.complete, None
+        self.complete, self._checker, self.ampersands = parser.complete, None, parser.ampersands
 
     def item_of(self, position: int) -> int | None:
         for k, (pipeline, _background, _first) in enumerate(self.items):
@@ -609,6 +612,8 @@ class Reading:
         if placed is None or k is None:
             return False
         pipeline, background, _first = self.items[k]
+        # A job backgrounded anywhere in the fetch's item runs on beside what follows (RDMF3: `{ { …; } & }; ln …`).
+        background = background or any(pipeline[0] <= at < pipeline[1] for at in self.ampersands)
         everything = placed[1] or background or len(pipeline[2]) > 1
         if everything and not self.complete:
             return False
