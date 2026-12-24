@@ -19,7 +19,7 @@ import re
 import shlex
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
-from approval.detection.bash_reader import read_command
+from approval.detection.bash_reader import listed_substitution, read_command
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
 from approval.detection.variant_case import original_case, variant_sources
@@ -88,7 +88,8 @@ def _fetch_key(body: str) -> tuple[str, ...] | None:
 def _source_verdicts(source: str, depth: int = 0) -> collections.Counter | None:
     """How many fetches of the command *source* have each body (by :func:`_fetch_key`) and are verified: the fetch
     prints only numbers (its ``$name`` words given the values the text gives them) and nothing that may run before it
-    can change what it runs (:meth:`bash_reader.Reading.plain_before`); None when the source fails as a whole. A
+    can change what it runs (:meth:`bash_reader.Reading.plain_before`). None when the source fails as a whole: a
+    fetch that is not verified, or a substitution :func:`_substitutions_known` does not take (RDMF2). A
     relative output path follows a `cd` (fix round 2, FDMF6 (a)); a program's name is read in the case the command
     spells it (fix round 3, FD2L1). The code a carrier runs (``bash -c '…'``, ``eval '…'``) is read as a command of
     its own, as the detection variants read it, and its verified fetches count here when the carrier is all the
@@ -115,13 +116,45 @@ def _source_verdicts(source: str, depth: int = 0) -> collections.Counter | None:
             numeric[start, end] = body is not None and numeric_output(body, relative)
         return numeric[start, end]
 
+    known = {}
     for start, end in _fetch_starts(text, 0, len(text)):
-        if text.startswith("$(", start) and reading.substitutions.get(start, (None,))[0] == end and \
-                prints_numbers(start, end) and reading.plain_before(start, lambda e: prints_numbers(e.start, e.end)):
-            if (key := _fetch_key(text[start + 2:end - 1])) is None:
-                return None
-            verified[key] += 1
-    return verified
+        if not (text.startswith("$(", start) and reading.substitutions.get(start, (None,))[0] == end and
+                prints_numbers(start, end) and reading.plain_before(start, lambda e: prints_numbers(e.start, e.end))):
+            return None
+        if (key := _fetch_key(text[start + 2:end - 1])) is None:
+            return None
+        verified[key] += 1
+        known[start] = end
+    return verified if _substitutions_known(text, reading, known) else None
+
+
+def _substitutions_known(text: str, reading, known: dict[int, int]) -> bool:
+    """Whether every command substitution and backtick of *text*, at any depth, is a verified fetch (*known*) or on
+    the closed list of :func:`bash_reader.listed_substitution` (RDMF2): once a command holds a fetch, one in a list,
+    a group or a wrapper (`$(true; c''url …)`, `$(command curl …)`) is none the raw reading took. The substitutions
+    are those the reader read and those :func:`_scan_shell` finds, which must agree, with heredoc bodies blanked: a
+    quoted body runs nothing, and an unquoted one that may run something fails, as does a heredoc the reader did not
+    reach."""
+    scan = text
+    for body_start, body_end, quoted in reading.bodies:
+        if not quoted and re.search(r"\$\(|`", text[body_start:body_end]):
+            return False
+        scan = scan[:body_start] + " " * (body_end - body_start) + scan[body_end:]
+    if not reading.complete and "<<" in text[reading.items[-1][0][1] if reading.items else 0:]:
+        return False
+    found: dict[int, int] = {}
+
+    def walk(start: int, end: int) -> None:
+        for kind, i, j, _quote in _scan_shell(scan, start, end, subst="uq", comments=True):
+            if kind == "subst":
+                found[i] = j
+                walk(i + (1 if scan[i] == "`" else 2), j - 1)
+
+    walk(0, len(scan))
+    read = [(start, end) for start, (end, _in_function) in reading.substitutions.items()] + list(reading.ticks.items())
+    if any(found.setdefault(start, end) != end for start, end in read):
+        return False
+    return all(known.get(start) == end or listed_substitution(scan, start, end) for start, end in found.items())
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:

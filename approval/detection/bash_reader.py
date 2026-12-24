@@ -236,6 +236,7 @@ class _Lexer:
 
     def __init__(self, text: str):
         self.text, self.pos, self.heredocs, self._peeked = text, 0, [], None
+        self.bodies: list[tuple[int, int, bool]] = []  # each heredoc body stepped over: (start, end, delimiter quoted)
 
     def peek(self):
         if self._peeked is None:
@@ -301,10 +302,12 @@ class _Lexer:
         for target, strip in self.heredocs:
             if target.expansions:
                 raise Refused
+            body = pos
             while True:
                 line_end = text.find("\n", pos)
                 line = text[pos:] if line_end < 0 else text[pos:line_end]
                 if (line.lstrip("\t") if strip else line) == target.value:
+                    self.bodies.append((body, pos, target.quoted))
                     pos = len(text) if line_end < 0 else line_end + 1
                     break
                 if line_end < 0:
@@ -373,6 +376,7 @@ class _Parser:
         self.complete = True
         self.substitutions: dict[int, tuple[int, bool]] = {}  # each `$(…)` read: start -> (end, in a function body)
         self.ampersands: list[int] = []  # where each `&` that ends a list stands, at any depth (RDMF3)
+        self.ticks: dict[int, int] = {}  # each backtick substitution read: start -> end
 
     def take(self):
         token = self.lex.take()
@@ -387,6 +391,8 @@ class _Parser:
         for expansion in expansions:
             if expansion.kind == "cmd":
                 self.substitutions[expansion.start] = (expansion.end, self.functions > 0)
+            elif expansion.kind == "tick":
+                self.ticks[expansion.start] = expansion.end
             self._note(expansion.nested)
 
     def is_word(self, token, *values) -> bool:
@@ -597,6 +603,7 @@ class Reading:
         parser = _Parser(text)
         self.text, self.items, self.substitutions = text, parser.program(), parser.substitutions
         self.complete, self._checker, self.ampersands = parser.complete, None, parser.ampersands
+        self.ticks, self.bodies = parser.ticks, parser.lex.bodies
 
     def item_of(self, position: int) -> int | None:
         for k, (pipeline, _background, _first) in enumerate(self.items):
@@ -768,6 +775,51 @@ def _program_form(values: list[str]) -> bool:
     return False
 
 
+_DATE_OPTION_RE = re.compile(r"\+.*|-[uR]|--utc|--universal|--rfc-email|-I(?:date|hours|minutes|seconds|ns)?|"
+                             r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)",
+                             re.DOTALL)
+
+
+def listed_substitution(text: str, start: int, end: int) -> bool:
+    """Whether the substitution ``text[start:end]`` runs one simple command on a closed list (RDMF2), or is an
+    arithmetic expansion ``$((…))`` (its own substitutions are read apart): ``seq`` with one or two numbers, ``date``
+    with a ``+FORMAT`` and :data:`_DATE_OPTION_RE`'s options, ``pwd`` with ``-L`` or ``-P``, ``echo``, and ``printf``
+    with a format that only prints (:func:`_printf_format`). Every word is a literal, the name is unquoted and no
+    function of the text, and there is no assignment, redirection, ``!``, pipe, list, group or background job; a
+    backtick's text holds no backslash."""
+    try:
+        if text.startswith("$((", start) and _expansion(text, start, True).kind == "arith":
+            return True  # :func:`_scan_shell` ends it at its first `)`; what follows is read on
+    except (Refused, RecursionError):
+        return False
+    tick = text[start] == "`"
+    inner = text[start + 1 if tick else start + 2:end - 1]
+    if tick and "\\" in inner:
+        return False
+    parser = _Parser(inner)
+    items = parser.program()
+    if not parser.complete or len(items) != 1 or items[0][1] or len(items[0][0][2]) != 1:
+        return False
+    pipeline, command = items[0][0], items[0][0][2][0]
+    if command[0] != "simple" or command[4] or not command[3] or pipeline[0] != command[1]:
+        return False
+    words = command[3]
+    if not words[0].plain or not all(word.literal for word in words):
+        return False
+    name, args = words[0].value, [word.value for word in words[1:]]
+    if re.search(rf"(?<![\w-]){re.escape(name)}[ \t]*\(|(?<![\w-])function[ \t]+{re.escape(name)}(?![\w-])", text):
+        return False
+    if name == "seq":
+        return 0 < len(args) < 3 and all(re.fullmatch(r"[0-9]+", arg) for arg in args)
+    if name == "date":
+        return all(_DATE_OPTION_RE.fullmatch(arg) for arg in args)
+    if name == "pwd":
+        return all(arg in ("-L", "-P") for arg in args)
+    if name == "printf":
+        return bool(args) and _printf_format(args[0])
+    return name == "echo"
+
+
 class _Checker:
     """The closed table, item by item from the start: whether each is plain, and what it assigns and reads as
     arithmetic (for the values check, over the read items only)."""
@@ -914,15 +966,17 @@ class _Checker:
 
     def expansion(self, expansion: Expansion) -> bool:
         """``$name``, ``$?`` and the like, ``${name:-literal}``, a ``$((…))`` the arithmetic rule takes, ``$(seq N
-        [M])`` with digits only, and a fetch that prints only numbers."""
+        [M])`` with digits only, a fetch that prints only numbers, and outside arithmetic a substitution of
+        :func:`listed_substitution` (``"$(date)"``): it runs in a subshell and sets nothing."""
         if expansion.kind in ("var", "special", "default"):
             return True
         if expansion.kind == "arith":
             return (names := self.arith_raw(*expansion.inner)) is not None and self._read(names)
         if expansion.kind == "cmd":
             start, end = expansion.inner
-            return bool(_SEQ_RE.fullmatch(self.text, start, end)) or self.numeric(expansion)
-        return False
+            return bool(_SEQ_RE.fullmatch(self.text, start, end)) or self.numeric(expansion) or \
+                listed_substitution(self.text, expansion.start, expansion.end)
+        return expansion.kind == "tick" and listed_substitution(self.text, expansion.start, expansion.end)
 
     def bracket(self, args: list[Word]) -> bool:
         """``[`` and ``test``: one primary with an optional ``!``, from the closed operator table."""

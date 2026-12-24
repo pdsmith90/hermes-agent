@@ -107,9 +107,10 @@ _STATUS_ROWS = [
     # ... a `$name` in the fetch stage the text assigned a literal just before (vr14 h-pipe-var)
     (f"url={_L}; [[ $(curl -s \"$url\" | wc -l) -gt 0 ]] && echo ok", _ALLOW),
     (f"url={_L}; [[ $(curl -s $url | wc -l) -gt 0 ]] && echo ok", _ALLOW),
-    # ... the forms the closed lists leave out stay blocked: another substitution, an export, another program, a
-    # brace sequence, a quoted command name, a glob (m8x:date-sub, export, curl-before; vr14 h-for-brace)
-    (f"echo \"$(date): checking\"; {_S} && echo ok", _BLOCK),
+    # ... the forms the closed lists leave out stay blocked: an export, another program, a brace sequence, a quoted
+    # command name, a glob (m8x:export, curl-before; vr14 h-for-brace); `$(date)` is on the redesign fix round's
+    # closed list of substitutions (RDMF2) and m8x:date-sub now allows
+    (f"echo \"$(date): checking\"; {_S} && echo ok", _ALLOW),
     (f"export url={_H}; [[ $(curl -s -o /dev/null -w '%{{http_code}}' \"$url\") -eq 200 ]] && echo ok", _BLOCK),
     (f"curl -s -X POST http://localhost:8080/reset; {_S} && echo ok", _BLOCK),
     (f"for i in {{1..30}}; do {_S} && break; sleep 1; done", _BLOCK),
