@@ -13,6 +13,7 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
+import collections
 import functools
 import re
 import shlex
@@ -21,7 +22,7 @@ from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.bash_reader import read_command
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_heredoc import _DEQUOTE, _PIPE_FILTER_RE, _mask_simple_quotes
-from approval.detection.variant_case import variant_sources
+from approval.detection.variant_case import original_case, variant_sources
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -44,54 +45,83 @@ def arithmetic_fetch(text: str) -> int | None:
     if not fetches:
         return None
     # Each fetch is judged on the commands the variant was read from, as bash reads them (decision 82): the variant's
-    # line breaks and lowering are no bash. Its fetch is the source's of the same text, quotes, escapes and blanks
-    # aside, in any case; every such fetch of every source that has one must print only numbers, and one must exist.
-    sources = variant_sources(text)
-    for fetch, end in fetches:
+    # line breaks and lowering are no bash. Every fetch the variant shows (in arithmetic or not) uses up one verified
+    # fetch of each source with the same words (:func:`_fetch_key`), one for one (RDMF1): a fetch the raw reading
+    # missed (`$(c''url …)`, a trap's or a carrier's string) finds none left. Its own body must print only numbers
+    # too, as 4c10 read it, in the case the command spells it where that is known (a floor; the source gives each
+    # `$name` its value).
+    cased, relative = original_case(text), not _CHANGES_DIRECTORY_RE.search(text.translate(_DEQUOTE))
+    needed = collections.Counter()
+    for fetch, end in _fetch_starts(text, 0, len(text)):
         key = _fetch_key(text[fetch + 2:end - 1])
-        verdicts = [verdict for source in sources if (verdict := _source_verdicts(source).get(key)) is not None]
-        if not text.startswith("$(", fetch) or not verdicts or not all(verdicts):
-            return fetch
-    return None
+        if key is None or not text.startswith("$(", fetch) or not all(
+                numeric_output(_NAME_REF_RE.sub("x", t[fetch + 2:end - 1]), relative) for t in (text, cased) if t):
+            return fetches[0][0]
+        needed[key] += 1
+    sources = variant_sources(text)
+    for source in sources:
+        verified = _source_verdicts(source)
+        if verified is None or any(verified[key] < count for key, count in needed.items()):
+            return fetches[0][0]
+    return None if sources else fetches[0][0]
 
 
-def _fetch_key(body: str) -> str:
-    return re.sub(r"[\s\\'\"]", "", body).lower()
+_NAME_REF_RE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
+
+
+def _fetch_key(body: str) -> tuple[str, ...] | None:
+    """The words of a fetch's body after quote removal, or None when they cannot be read: ``…/a evil.com`` is two
+    words and ``…/aevil.com`` one (RDMF1). Escapes and empty quotes go first, as the detection variants' normalizer
+    drops them; an operator is a word of its own, since a variant marks a command start with a line break, also inside
+    ``2>&1``; every word is lowered. A source and its variants then agree, and counting keeps fetches that agree only
+    so far apart."""
+    body = re.sub(r"''|\"\"", "", re.sub(r"\\([^\n])", r"\1", body.replace("\\\n", "")))
+    lexer = shlex.shlex(body, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return tuple(word.lower() for word in lexer)
+    except ValueError:
+        return None
 
 
 @functools.lru_cache(maxsize=64)
-def _source_verdicts(source: str, depth: int = 0) -> dict[str, bool]:
-    """For each fetch body of the command *source* (by :func:`_fetch_key`): whether every fetch of that text prints
-    only numbers (its ``$name`` words given the values the text gives them) and nothing that may run before it can
-    change what it runs (:meth:`bash_reader.Reading.plain_before`). A relative output path follows a `cd` (fix round
-    2, FDMF6 (a)); a program's name is read in the case the command spells it (fix round 3, FD2L1). The code a
-    carrier runs (``bash -c '…'``, ``eval '…'``) is read as a command of its own, as the detection variants read it,
-    when the carrier is all the command is (:meth:`bash_reader.Reading.runs_only_its_payload`): else what runs
-    around the carrier, or an environment it sets (``PATH=/tmp bash -c …``), is not read, and its fetches count."""
+def _source_verdicts(source: str, depth: int = 0) -> collections.Counter | None:
+    """How many fetches of the command *source* have each body (by :func:`_fetch_key`) and are verified: the fetch
+    prints only numbers (its ``$name`` words given the values the text gives them) and nothing that may run before it
+    can change what it runs (:meth:`bash_reader.Reading.plain_before`); None when the source fails as a whole. A
+    relative output path follows a `cd` (fix round 2, FDMF6 (a)); a program's name is read in the case the command
+    spells it (fix round 3, FD2L1). The code a carrier runs (``bash -c '…'``, ``eval '…'``) is read as a command of
+    its own, as the detection variants read it, and its verified fetches count here when the carrier is all the
+    command is (:meth:`bash_reader.Reading.runs_only_its_payload`): else what runs around the carrier, or an
+    environment it sets (``PATH=/tmp bash -c …``), is not read, and a fetch in its code fails the source."""
     from approval.detection.patterns import _nested_payloads
 
     text = expand_ansi_c_quotes(source)
     relative = not _CHANGES_DIRECTORY_RE.search(text.translate(_DEQUOTE))
-    reading, numeric, verdicts = read_command(text), {}, {}
-    carried = reading is not None and reading.runs_only_its_payload()
+    reading, numeric, verified = read_command(text), {}, collections.Counter()
+    if reading is None:
+        return None
+    carried = reading.runs_only_its_payload()
     for payload, payload_depth in _nested_payloads(text, depth, None):
         if len(payload) < len(text):
-            for key, ok in _source_verdicts(payload, payload_depth).items():
-                verdicts[key] = verdicts.get(key, True) and ok and carried
+            found = _source_verdicts(payload, payload_depth)
+            if found is None or (not carried and _fetch_starts(payload, 0, len(payload))):
+                return None
+            verified += found if carried else collections.Counter()
 
     def prints_numbers(start: int, end: int) -> bool:
         if (start, end) not in numeric:
-            body = reading.resolved_body(start, end) if reading is not None else None
+            body = reading.resolved_body(start, end)
             numeric[start, end] = body is not None and numeric_output(body, relative)
         return numeric[start, end]
 
     for start, end in _fetch_starts(text, 0, len(text)):
-        opened = 2 if text.startswith("$(", start) else 1
-        ok = opened == 2 and reading is not None and reading.substitutions.get(start, (None,))[0] == end and \
-            prints_numbers(start, end) and reading.plain_before(start, lambda e: prints_numbers(e.start, e.end))
-        key = _fetch_key(text[start + opened:end - 1])
-        verdicts[key] = verdicts.get(key, True) and ok
-    return verdicts
+        if text.startswith("$(", start) and reading.substitutions.get(start, (None,))[0] == end and \
+                prints_numbers(start, end) and reading.plain_before(start, lambda e: prints_numbers(e.start, e.end)):
+            if (key := _fetch_key(text[start + 2:end - 1])) is None:
+                return None
+            verified[key] += 1
+    return verified
 
 
 def marks_in_code(code: str, marks: list[int]) -> bool:
