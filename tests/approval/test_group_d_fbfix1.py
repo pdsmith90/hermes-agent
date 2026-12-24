@@ -95,7 +95,7 @@ _STRING_ROWS = [
     f"echo $((1 + 2)); echo 'a[{_FETCH}]'",
     f"let x=1; echo 'a[{_FETCH}]'",
     f"(( i++ )) # 'a[{_FETCH}]'",
-    f"git commit -m 'do not: let x=$(c''url …)'",
+    "git commit -m 'do not: let x=$(c''url …)'",
     f"[[ \"{_HC}\" == 200 ]]",
     f"[ \"{_HC}\" = 200 ]",
     f"[[ \"{_HC}\" == 2?? ]]",

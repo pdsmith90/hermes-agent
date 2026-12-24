@@ -52,6 +52,28 @@ def arithmetic_fetch(text: str) -> int | None:
     return next((opened for opened, closed in spans if _FETCH_OPEN_RE.search(unquoted(text[opened:closed]))), None)
 
 
+_PARENTHESES_RE = re.compile(r"\(\(|[()]")
+_OPERATOR_AHEAD_RE = re.compile(r"[ \t\n]*-(?:eq|ne|lt|le|gt|ge)(?![\w-])")
+
+
+def word_in_arithmetic(text: str, start: int, end: int) -> bool:
+    """Whether the command word ``text[start:end]`` stands in arithmetic by what is around it: inside ``(( … ))``,
+    ``$(( … ))`` or ``$[ … ]``, or beside ``-eq`` and the like in ``[[ … ]]``. A fetch there may read as a command word
+    (``(( $(curl …) > 0 ))``) and is then found before :func:`arithmetic_fetch` runs. This picks only the block's
+    reason, never a verdict, so it reads the text before the word once and looks for no spans."""
+    parentheses = []  # True for one of a ``((``
+    for match in _PARENTHESES_RE.finditer(text, 0, start):
+        if match.group() != ")":
+            parentheses += (True, True) if match.group() == "((" else (False,)
+        elif parentheses:
+            parentheses.pop()
+    if any(parentheses) or text.rfind("$[", 0, start) > text.rfind("]", 0, start):
+        return True
+    if text.rfind("[[", 0, start) <= text.rfind("]]", 0, start):
+        return False
+    return bool(_OPERATOR_AHEAD_RE.match(text, end)) or text[:start].rstrip()[-3:] in _ARITHMETIC_OPERATORS
+
+
 def marks_in_code(code: str, marks: list[int]) -> bool:
     """Whether a mark (where a carrier's code holds a fetch's expanded output) stands in an arithmetic context or in
     the value of an assignment at a command position of *code*: the carrier parses the fetched text there as code."""

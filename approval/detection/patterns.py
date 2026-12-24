@@ -2335,8 +2335,8 @@ def _detect_remote_exec(command: str, depth: int) -> tuple:
     for command_variant in _command_detection_variants(command, floors=True):
         command_lower = _lower_preserving_flags(command_variant)
         for pattern_re, description in _REMOTE_EXEC_PATTERNS_COMPILED:
-            if pattern_re.search(command_lower):
-                return (True, finding_reason(command_lower, description))
+            if match := pattern_re.search(command_lower):
+                return (True, finding_reason(match, description))
     spliced, unbalanced = _carried_command_text(command)
     for text in dict.fromkeys((*unbalanced, *((spliced,) if spliced != command else ()))):
         # Every floor rule needs a fetch, so text that cannot spell one (outside comments) is not read again.

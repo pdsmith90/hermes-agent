@@ -31,7 +31,8 @@ import functools
 import re
 import shlex
 
-from approval.detection.arith_code import arithmetic_fetch, fetch_writes_no_file, marks_in_code, unquoted
+from approval.detection.arith_code import (
+    arithmetic_fetch, fetch_writes_no_file, marks_in_code, unquoted, word_in_arithmetic)
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
     data_heredoc_bodies, one_command_substitution, substitution_body)
@@ -57,17 +58,16 @@ GRAMMAR_PROCSUB_RULE = "interpreter grammar: remote script as a process substitu
 GRAMMAR_CODE_VALUE_RULE = "interpreter grammar: remote code as an option value"
 FETCH_SUBST_COMMAND_RULE = "command word is a fetch's command substitution"
 _SUBSTITUTION_DESCRIPTION = "execute remote content via command substitution"
-# What the reason of a fetch in arithmetic adds to that description (item 107): the form a status check takes.
+# What the reason of a fetch in arithmetic adds to that description (item 107): the forms a status check takes.
 _STATUS_HINT = (". To check an HTTP status, compare it as a string instead, for example "
-                "[[ \"$(curl -s -o /dev/null -w '%{http_code}' URL)\" == 200 ]] or [ \"$(curl …)\" = 200 ]")
+                "[[ \"$(curl -s -o /dev/null -w '%{http_code}' URL)\" == 200 ]] or [ \"$(curl …)\" = 200 ]; "
+                "for a range such as any 2xx, match a pattern, for example [[ \"$(curl …)\" == 2?? ]]")
 
 
-def finding_reason(text: str, description: str) -> str:
-    """The reason the remote-exec floor gives for its finding *description* on the variant *text*: a fetch that
-    stands in arithmetic adds how to check a status."""
-    if description == _SUBSTITUTION_DESCRIPTION and arithmetic_fetch(text) is not None:
-        return description + _STATUS_HINT
-    return description
+def finding_reason(match, description: str) -> str:
+    """The reason the remote-exec floor gives for *match*, what the rule with *description* found: a fetch the
+    matcher found in arithmetic adds how to check a status. Nothing reads the text a second time for it."""
+    return description + _STATUS_HINT if isinstance(match, _ArithmeticMatch) else description
 
 
 class Reading:
@@ -310,6 +310,14 @@ class _SpanMatch:
         return self._span
 
 
+class _ArithmeticMatch(_SpanMatch):
+    """A match on a fetch that stands in arithmetic: its reason says how to check a status (:func:`finding_reason`)."""
+
+
+def _word_match(text: str, start: int, end: int) -> _SpanMatch:
+    return (_ArithmeticMatch if word_in_arithmetic(text, start, end) else _SpanMatch)(start, end)
+
+
 class GrammarPipeMatcher:
     """``curl … | [wrappers] R --no-save``: an interpreter of :data:`GRAMMAR_FAMILIES` straight after a pipe
     from a fetch (behind the launchers ``patterns._PIPE_WRAPPERS_RE`` knows) whose argv reads its program from
@@ -410,7 +418,7 @@ class FetchSubstitutionCommandMatcher:
         if not _FETCH_WORD_RE.search(text):
             # Quoting may split the name, and arithmetic evaluation joins it again (``let 'a[$(c''url …)]=1'``).
             if _FETCH_WORD_RE.search(unquoted(text)) and (fetch := arithmetic_fetch(text)) is not None:
-                return _SpanMatch(fetch, fetch + 1)
+                return _ArithmeticMatch(fetch, fetch + 1)
             return None
         # A data heredoc holds in the lowered variant and in its original case: `CAT` and `TIMEOUT` are other
         # programs (fix round 3, FD2MF6), and no reading of the lowered text is given up.
@@ -422,13 +430,13 @@ class FetchSubstitutionCommandMatcher:
                     if all(_in_data_heredoc(t, start, end, bodies) for t, bodies in readings):
                         continue
                 if "=(" not in text:  # no list can hold it
-                    return _SpanMatch(start, end)
+                    return _word_match(text, start, end)
                 lists = _ListScan(text) if lists is None else lists
                 if not _in_array_list(lists.regions, start):
-                    return _SpanMatch(start, end)
+                    return _word_match(text, start, end)
         # Arithmetic bash evaluates outside a list (`arr[$(curl …)]=1`, `[[ $(curl …) -eq 1 ]]`; review F2N5).
         if (fetch := arithmetic_fetch(text)) is not None:
-            return _SpanMatch(fetch, fetch + 1)
+            return _ArithmeticMatch(fetch, fetch + 1)
         # A carrier's quotes may stand between `=` and `(` (`eval arr="($(curl …))"`): it drops them (fix-2 F2MF1).
         # A carrier's code may also assign the fetched text or evaluate it (`eval "x=$(curl …)"`; review FN5).
         if "=(" not in text.translate(_QUOTING_CHARS) and not _REPARSE_HINT_RE.search(text):
