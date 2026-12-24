@@ -131,23 +131,10 @@ _REACHING_WORDS = frozenset((
 # The families whose eval words given no argument evaluate nothing (Lua's `dofile()` reads stdin, Perl's `eval`
 # evaluates `$_`).
 _ZERO_ARGUMENT_FAMILIES = frozenset({"python", "node", "bun", "deno"})
-# Ruby: a one-word literal used as an index or a hash key (`…)["eval"]`, `{"eval" => 1}`); an array literal's
-# element stays (`send(["eval"][0], …)`). Only in code that calls no method by a name it computes: an index or a
-# key can be the name `send` or `method` then takes (`send(h.keys[0], STDIN.read)`; fix round 2, FDMF3).
-_KEY_LITERAL_RE = re.compile(r"""(?<=[\w)\]]\[)\s*(?:"\w+"|'\w+')(?=\s*\])|(?<=[{,])\s*(?:"\w+"|'\w+')(?=\s*=>)""")
-_NAME_DISPATCH_RE = re.compile(r"send|method|_get\b|respond_to|to_sym|to_proc|intern\b|\btry\b|\bcall\b")
-# ... and Ruby calls a method by a name it computes in more ways than that list (`inject(h.keys[0])`, `reduce`,
-# `each_with_object(…, &:"#{…}")`; fix round 3, FD2MF7), so the code must also use only the names below: data
-# methods, keywords, the stdin and JSON constants, and locals it assigns before their first use (a name used before
-# it is assigned is a method call). No symbol is spelled from a string (`:"…"`, `:'…'`) or passed as a block (`&:`).
-_RUBY_DATA_NAMES = frozenset((
-    "puts print p pp parse read each map select keys values fetch dig first last to_s to_i length size join split "
-    "strip chomp sort do end if unless else elsif then nil true false and or not while until begin rescue ensure "
-    "return next break in case when STDIN ARGF JSON").split())
-_RUBY_NAME_RE = re.compile(r"(?<![\w$@-])[A-Za-z_]\w*[?!]?")
-# A label that opens a hash or an argument (`{a: 1}`, `f(b: 2)`) is a symbol, no call: not `A::B`, not `c ?d:e`.
-_RUBY_LABEL_RE = re.compile(r"(?<=[{,(])(\s*)[A-Za-z_]\w*:(?!:)")
-_RUBY_LOCAL_RE = re.compile(r"(?<![\w$@.:-])([a-z_]\w*)\s*=(?![=~>])")
+# Ruby's eval words stay, in an index or a hash key too (`…)["eval"]`, `{"eval" => 1}`): Ruby calls a method by a
+# name it computes in more ways than a reading can list (`send(h.keys[0], …)`, `inject(h.keys[0])`, `reduce`,
+# `each_with_object(…, &:"#{…}")`; fix rounds 2 and 3, FDMF3, FD2MF7, FD3MF3), so the key blanking is gone
+# (decision 85, 2026-12-23).
 
 # Bash invocation options: the ones that take a value word, and the short-option alphabet (`bash --help`). Moved
 # here from patterns.py with _bash_exec_payload (2026-12-21).
@@ -514,23 +501,11 @@ def _evaluates_stdin(family: str, values: list[str]) -> bool:
     return bool(re.search(_EVALUATES[family], _eval_calls_view(family, code))) and bool(re.search(_READS_STDIN[family], code))
 
 
-def _ruby_names_plain(code: str) -> bool:
-    """Whether every name in the Ruby *code* is in :data:`_RUBY_DATA_NAMES` or is a local assigned before its first
-    use and reaches nothing (:data:`_REACHING_WORDS`). Labels are no names."""
-    code = _RUBY_LABEL_RE.sub(r"\1:", code)
-    first_use: dict[str, int] = {}
-    for match in _RUBY_NAME_RE.finditer(code):
-        first_use.setdefault(match.group(), match.start())
-    assigned = {match.group(1) for match in _RUBY_LOCAL_RE.finditer(code)
-                if first_use.get(match.group(1)) == match.start(1) and match.group(1) not in _REACHING_WORDS}
-    return all(name in _RUBY_DATA_NAMES or name in assigned for name in first_use)
-
-
 def _eval_calls_view(family: str, code: str) -> str:
     """*code* with the eval words that cannot evaluate stdin renamed (final review N4, decision 76): a call whose
     arguments are only inert literals (``eval("1+2")``, ``df.eval("a+b")``, ``new Function("return 1")``) or, in
-    Python and JavaScript, none (``m.eval()``); Perl's block ``eval { … }``; Ruby's one-word index or hash key
-    (``["eval"]``). Any other receiver keeps its eval (``b.exec(…)``, ``(globalThis).eval(…)``: fix round 1 DMF1).
+    Python and JavaScript, none (``m.eval()``); Perl's block ``eval { … }``. Ruby's index or hash key keeps its eval
+    (decision 85). Any other receiver keeps its eval (``b.exec(…)``, ``(globalThis).eval(…)``: fix round 1 DMF1).
     A constant's literals are read on the original code and must be plain data (:data:`_PLAIN_CONSTANT_RE`, fix round
     2): ``eval("exec")`` returns an eval function and ``exec("exec(d)")`` evaluates stdin itself.
     Only Python has every other literal blanked, after that: there each quote pair is a string, while a comment, a
@@ -560,10 +535,6 @@ def _eval_calls_view(family: str, code: str) -> str:
     if family == "python":
         view = _INERT_LITERAL_RE.sub(lambda m: m.group(0) if _INTERPOLATES_RE.search(m.group(0)) or reads_stdin.search(
             m.group(0)) else m.group(0)[0] * 2, view)
-    elif family == "ruby" and not _NAME_DISPATCH_RE.search(code) and not any(
-            marker in code for marker in ("&:", ':"', ":'")):
-        keyless = _KEY_LITERAL_RE.sub('""', view)
-        view = keyless if _ruby_names_plain(keyless) else view
     elif family == "perl":
         view = re.sub(r"\beval(?=\s*\{)", "_x", view)
     return view

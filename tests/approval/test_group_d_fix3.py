@@ -13,8 +13,8 @@
 - FD2MF5: ``printf '-v' 'BASH_CMDS[cat]' /bin/sh`` before a data heredoc (the option in quotes).
 - FD2MF7: Ruby's key blanking hid a key ``inject`` or a symbol proc calls by name.
 
-Controls: the DMF5 status checks, item 5b's rows and plain prefixes keep their allow; decision 76's Ruby rows keep
-their ask.
+Controls: the DMF5 status checks, item 5b's rows and plain prefixes keep their allow; decision 76's Ruby rows kept
+their ask until decision 85 (2026-12-23) removed the key blanking: they block, as on 1b94.
 
 Each row is (command, hardline, remote-exec floor, cron verdict, gateway verdict).
 """
@@ -247,12 +247,12 @@ _RUBY_ROWS = [
     # a name used before it is assigned is a method call; a local holding the key is still the key
     (_R + "'x = h; h = {\"eval\" => 1}; puts [Kernel, STDIN.read].inject(x)'", _BLOCK),
     (_R + "'h = {\"eval\" => 1}; k = h.keys[0]; puts [Kernel, STDIN.read].inject(k)'", _BLOCK),
-    # ... decision 76's rows keep their ask
-    (_R + "'puts JSON.parse(STDIN.read)[\"eval\"]'", _ASK),
-    (_R + "'h = {\"eval\" => 1}; puts STDIN.read if h[\"eval\"]'", _ASK),
-    (_R + "'h = {a: 1, \"eval\" => 2}; puts STDIN.read'", _ASK),
+    # ... decision 76's rows block again, as on 1b94 (decision 85, 2026-12-23: the key blanking is gone)
+    (_R + "'puts JSON.parse(STDIN.read)[\"eval\"]'", _BLOCK),
+    (_R + "'h = {\"eval\" => 1}; puts STDIN.read if h[\"eval\"]'", _BLOCK),
+    (_R + "'h = {a: 1, \"eval\" => 2}; puts STDIN.read'", _BLOCK),
     (_R + "'h = {a: 1, \"eval\" => 2}; puts [Kernel, STDIN.read].inject(h.keys[1])'", _BLOCK),
-    (_R + "'h = {\"eval\" => 1}; puts STDIN.read'", _ASK),
+    (_R + "'h = {\"eval\" => 1}; puts STDIN.read'", _BLOCK),
 ]
 
 

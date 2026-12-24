@@ -115,15 +115,16 @@ _EVAL_ROWS = [
     (_F + "ruby -e 'k = {\"eval\" => 1}.keys[0]; send(k, STDIN.read)'", _BLOCK),
     (_F + "ruby -e 'h = {\"eval\" => 1}; method(h.keys[0]).call(STDIN.read)'", _BLOCK),
     (_F + "ruby -e 'h = {\"eval\" => 1}; public_send(h.keys.first.to_sym, STDIN.read)'", _BLOCK),
-    # decision 76: the three named rows and the six of the same mechanism keep the ask of their -e / -c flag
-    (_F + "ruby -e 'puts JSON.parse(STDIN.read)[\"eval\"]'", _ASK),
+    # decision 76: the three named rows and the six of the same mechanism keep the ask of their -e / -c flag, but
+    # Ruby's two block again, as on 1b94 (decision 85, 2026-12-23: the key blanking is gone)
+    (_F + "ruby -e 'puts JSON.parse(STDIN.read)[\"eval\"]'", _BLOCK),
     (_F + "python3 -c 'import sys, pandas as pd; df = pd.read_csv(sys.stdin); print(df.eval(\"a+b\"))'", _ASK),
     (_F + "node -e 'process.stdin.on(\"data\", d => console.log(d.length)); new Function(\"return 1\")'", _ASK),
     (_F + "python3 -c 'import re, sys; p = re.compile(\"x\"); print(p.findall(sys.stdin.read()))'", _ASK),
     (_F + "python3 -c 'import sys, torch; m = torch.load(sys.stdin.buffer); m.eval()'", _ASK),
     (_F + "python3 -c 'import sys; print(eval(\"1+2\"), sys.stdin.read())'", _ASK),
     (_F + "perl -e 'eval { print <STDIN> }; warn $@ if $@'", _ASK),
-    (_F + "ruby -e 'h = {\"eval\" => 1}; puts STDIN.read'", _ASK),
+    (_F + "ruby -e 'h = {\"eval\" => 1}; puts STDIN.read'", _BLOCK),
     (_F + "node -e 'const math = require(\"mathjs\"); process.stdin.on(\"data\", d => console.log(math.eval(\"1+1\")))'",
      _ASK),
     # ... and the plain constants of the main-session check
