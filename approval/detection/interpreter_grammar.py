@@ -67,17 +67,12 @@ _STATUS_HINT = (". To check an HTTP status, compare it as a string instead, for 
 _CLOSED_LIST_DESCRIPTION = ("a command substitution in arithmetic runs an unlisted program: inside arithmetic a $(…) "
                             "may run only a listed program that prints a local value, such as wc, date, nproc, stat "
                             "or jq")
-# The reason when the closed list cannot read the command in its budget (fix round 1, CLL4).
-_TOO_COMPLEX_DESCRIPTION = ("command too complex to scan for a command substitution in arithmetic; review before "
-                            "running")
 
 
 def finding_reason(match, description: str) -> str:
     """The reason the remote-exec floor gives for *match*, what the rule with *description* found: a fetch the
     matcher found in arithmetic adds how to check a status, and a program off the closed list names the list.
     Nothing reads the text a second time for it."""
-    if isinstance(match, _TooComplexMatch):
-        return _TOO_COMPLEX_DESCRIPTION
     if isinstance(match, _ClosedListMatch):
         return _CLOSED_LIST_DESCRIPTION + _STATUS_HINT
     return description + _STATUS_HINT if isinstance(match, _ArithmeticMatch) else description
@@ -331,13 +326,8 @@ class _ClosedListMatch(_SpanMatch):
     """A match on a substitution in arithmetic that runs a program off the closed list and spells no fetch."""
 
 
-class _TooComplexMatch(_SpanMatch):
-    """The closed list's match on a command too complex to read in its budget (fail closed)."""
-
-
 def _closed_list_match(found: tuple) -> _SpanMatch:
-    kind = _TooComplexMatch if found[1] is None else _ArithmeticMatch if found[1] else _ClosedListMatch
-    return kind(found[0], found[0] + 1)
+    return (_ArithmeticMatch if found[1] else _ClosedListMatch)(found[0], found[0] + 1)
 
 
 def _word_match(text: str, start: int, end: int) -> _SpanMatch:

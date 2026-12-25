@@ -18,8 +18,7 @@ import re
 import shlex
 
 from approval.detection.parser_budget import (
-    ParserBudgetExceeded, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo,
-    parser_budget)
+    _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
 from approval.detection.shell_heredoc import _mask_simple_quotes
 from approval.detection.variant_case import is_unmarked
 
@@ -80,27 +79,8 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
     Callers ask :func:`may_run_in_arithmetic` first, which is cheap; text it rejects holds none. *unmarked*: whether
     no command-start marker is written into *text* (by default, whether it is a :func:`variant_case.starts_unmarked`
     variant)."""
-    unmarked = is_unmarked(text) if unmarked is None else unmarked
-    if active() is not None:
-        return _unlisted(text, unmarked, _spans(text))
-    # The remote-exec floor runs unbudgeted: the closed list takes a budget of its own and fails closed when the
-    # command is too complex to read in it (fix round 1, CLL4).
-    if (spans := _unbudgeted_spans(text)) is None:
-        return TOO_COMPLEX
-    try:
-        with parser_budget(text):
-            return _unlisted(text, unmarked, spans)
-    except ParserBudgetExceeded:
-        return TOO_COMPLEX
-
-
-# What :func:`arithmetic_unlisted` gives for a command too complex to read in its budget: it blocks.
-TOO_COMPLEX = (0, None)
-
-
-def _unlisted(text: str, unmarked: bool, spans) -> tuple[int, bool] | None:
-    bodies = None
-    for opened, closed in _merged(spans):
+    bodies, unmarked = None, is_unmarked(text) if unmarked is None else unmarked
+    for opened, closed in _merged(_spans(text)):
         piece = unquoted(text[opened:closed])
         if "$(" not in piece and "`" not in piece:
             continue
@@ -337,12 +317,19 @@ def _paren_end(text: str, pos: int) -> int | None:
 _BODY_STOP_RE = re.compile(r"""[\\'"`$()#<]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
 
 
-@functools.lru_cache(maxsize=16)
 def _ends(text: str) -> dict:
     """The ends already read in *text* (fix round 1, CLL4): ``("(", pos)`` for :func:`_bash_end` and ``("scan[",
     pos)`` for :func:`_closing`. A scan records the end of every parenthesis or bracket it opens and closes inside,
     which a scan started there would find the same way (the reading at that offset carries no state), so nested
-    openers are read once: one linear pass, not one per opener."""
+    openers are read once: one linear pass, not one per opener. Inside a budget the record is the detection call's
+    own (a later call spends its own budget, as :func:`_spans`); outside one, a cache no budgeted call reads."""
+    if (budget := active()) is not None:
+        return budget.memo.setdefault((_ends, text), {})
+    return _unbudgeted_ends(text)
+
+
+@functools.lru_cache(maxsize=16)
+def _unbudgeted_ends(text: str) -> dict:
     return {}
 
 
@@ -740,8 +727,7 @@ def arithmetic_fetch(text: str) -> int | None:
     the span's start is the result."""
     if not _MAY_EVALUATE_RE.search(text) or not (_FETCH_OPEN_RE.search(text) or _FETCH_OPEN_RE.search(unquoted(text))):
         return None
-    if (spans := _spans(text)) is None:  # too complex for the closed list's budget: this reading has none (as before)
-        spans = arithmetic_spans(text)
+    spans = _spans(text)
     for fetch, _end in _fetch_starts(text, 0, len(text)):
         if any(opened <= fetch < closed for opened, closed in spans):
             return fetch
@@ -781,18 +767,13 @@ def marks_in_code(code: str, marks: list[int]) -> bool:
 def _spans(text: str) -> list[tuple[int, int]]:
     """:func:`arithmetic_spans` once per text and detection call: the fetch reading and the closed list read the same
     spans. Inside a budget, the budget's memo, not a cache across calls: a later call must spend its own budget on
-    them. Outside one (the remote-exec floor runs unbudgeted), a cache that no budgeted call reads, computed in a
-    budget of its own: None when it runs out (fix round 1, CLL4)."""
+    them. Outside one (the remote-exec floor runs unbudgeted), a cache that no budgeted call reads."""
     return memo(arithmetic_spans, text) if active() is not None else _unbudgeted_spans(text)
 
 
 @functools.lru_cache(maxsize=64)
-def _unbudgeted_spans(text: str) -> tuple | None:
-    try:
-        with parser_budget(text):
-            return tuple(arithmetic_spans(text))
-    except ParserBudgetExceeded:
-        return None
+def _unbudgeted_spans(text: str) -> tuple:
+    return tuple(arithmetic_spans(text))
 
 
 @functools.lru_cache(maxsize=64)
@@ -947,6 +928,14 @@ def _wget_writes_nothing(args: list[str]) -> bool:
     return all(document in ("-", "/dev/null") for document in documents) and (spider or bool(documents))
 
 
+def _span(text: str, start: int, opener: str, closer: str) -> tuple[int, int]:
+    """The span from *start* to the *closer* that balances the *opener* before it; one that no closer balances counts
+    from the start of the text (fail closed, fix round 1, CLL4): bash cannot parse the command, and where a scan of it
+    once ran out of budget, read in one pass it would otherwise read nothing before the opener."""
+    close = _closing(text, start, opener, closer)
+    return (0 if close >= len(text) else start, close)
+
+
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
     """The offset of the *closer* that balances an *opener* just before *start*, or the end of *text*. A parenthesis
     closes where bash closes it (:func:`substitution_end`'s reading: a ``$((…))`` inside counts whole), and where that
@@ -988,14 +977,14 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
     spans = _expansion_spans(text, 0, len(text), assoc)
     for start, words in words_at.items():
         if text.startswith("((", start):
-            spans.append((start + 2, _closing(text, start + 2, "(", ")")))
+            spans.append(_span(text, start + 2, "(", ")"))
             continue
         if not words:
             continue
         head = words[0][2]
         if head == "for" and text.startswith("((", _skip_blanks(text, words[0][1])):
             opened = _skip_blanks(text, words[0][1]) + 2
-            spans.append((opened, _closing(text, opened, "(", ")")))
+            spans.append(_span(text, opened, "(", ")"))
         elif head == "[[":
             for k, (_, word_end, word) in enumerate(words):
                 if word in _ARITHMETIC_OPERATORS:
@@ -1203,12 +1192,12 @@ def _expansion_spans(text: str, start: int, end: int, assoc: _Associative) -> li
         elif quote == "'":
             single.append(i)
         elif kind == "char" and text.startswith("$[", i):
-            spans.append((i + 2, _closing(text, i + 2, "[", "]")))
+            spans.append(_span(text, i + 2, "[", "]"))
     single_set = set(single)
     for match in _SUBSCRIPT_REF_RE.finditer(text, start, end):
         if match.start() not in single_set and not assoc.holds(match.group(1), match.start()) and \
                 text[match.end():match.end() + 2] not in ("@]", "*]"):
-            spans.append((match.end(), _closing(text, match.end(), "[", "]")))
+            spans.append(_span(text, match.end(), "[", "]"))
     return spans
 
 
