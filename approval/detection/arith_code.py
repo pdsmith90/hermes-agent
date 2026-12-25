@@ -17,7 +17,7 @@ import functools
 import re
 import shlex
 
-from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
+from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, memo
 from approval.detection.shell_heredoc import _mask_simple_quotes
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
@@ -216,10 +216,10 @@ def marks_in_code(code: str, marks: list[int]) -> bool:
     return any(opened <= mark < closed for mark in marks for opened, closed in _code_spans(code))
 
 
-@functools.lru_cache(maxsize=64)
-def _spans(text: str) -> tuple:
-    """:func:`arithmetic_spans` once per text: the fetch reading and the closed list read the same spans."""
-    return tuple(arithmetic_spans(text))
+def _spans(text: str) -> list[tuple[int, int]]:
+    """:func:`arithmetic_spans` once per text and detection call: the fetch reading and the closed list read the same
+    spans. The budget's memo, not a cache across calls: a later call must spend its own budget on them."""
+    return memo(arithmetic_spans, text)
 
 
 @functools.lru_cache(maxsize=64)

@@ -113,3 +113,18 @@ def test_the_list_holds_no_program_that_runs_a_command_or_fetches():
     assert {"nproc", "date", "stat", "echo", "wc", "cat", "jq", "grep"} <= ARITHMETIC_PROGRAMS
     assert not ARITHMETIC_PROGRAMS & {"awk", "gawk", "sed", "find", "xargs", "env", "sh", "bash", "python3", "perl",
                                       "git", "ssh", "curl", "wget", "docker", "eval", "exec", "command", "time"}
+
+
+def test_each_detection_call_spends_its_own_budget_on_the_spans():
+    # A cache across calls let a later call (the cron gate's, after the dangerous scan's) skip the span work and end
+    # inside its budget, so a command too complex to scan fully went from block to allow there.
+    from approval.detection import arith_code, parser_budget
+
+    text = "(( n = $(nproc) )); let 'a[$(wc -l < f)]=1'"
+    with parser_budget.parser_budget(text):
+        arith_code._spans(text)
+    with parser_budget.parser_budget(text):
+        budget = parser_budget._active.get()
+        before = budget.remaining
+        arith_code._spans(text)
+        assert budget.remaining < before - 1
