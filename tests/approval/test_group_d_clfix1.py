@@ -166,7 +166,7 @@ def test_nested_substitutions_in_arguments_are_read_once(monkeypatch):
     # charges what it reads itself (370,000 units).
     from approval.detection import arith_code, parser_budget
 
-    command = "(( n = " + "$(echo " * 150 + "1" + ")" * 150 + " ))"
+    command = "(( n = " + '$(echo "' * 150 + "1" + '")' * 150 + " ))"  # quoted: an unquoted one may split into -e
     monkeypatch.setattr(parser_budget, "MAX_SCAN_UNITS", 0)
     monkeypatch.setattr(parser_budget, "SCAN_UNITS_PER_CHAR", 400)
     with parser_budget.parser_budget(command):
