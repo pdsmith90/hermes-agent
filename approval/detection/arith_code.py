@@ -338,8 +338,9 @@ def _bash_end(text: str, pos: int) -> int | None:
     ends = _ends(text)
     if ("(", pos) in ends:
         return ends[("(", pos)]
-    depth, begin, opened = 1, pos, [pos]
+    depth, opened = 1, [pos]
     while match := _BODY_STOP_RE.search(text, pos):
+        charge(match.start() - pos + 1)  # what this scan reads itself: a nested body charges its own
         pos, char = match.start(), match.group()
         if char in ("case", "esac") or (char == "#" and (pos == 0 or text[pos - 1] in " \t\n;&|()")):
             break
@@ -355,7 +356,6 @@ def _bash_end(text: str, pos: int) -> int | None:
             else:
                 ends[("(", opened.pop())] = pos + 1
             if depth == 0:
-                charge(pos - begin)
                 return pos + 1
             pos += 1
             continue
@@ -381,7 +381,7 @@ def _skip_quoted(text: str, pos: int) -> int | None:
         return None if end is None or "(" in text[pos:end] or ")" in text[pos:end] else end
     if text.startswith("$(", pos):  # an arithmetic expansion's end need not agree: no walker reads its text as commands
         end = _bash_end(text, pos + 2)
-        agrees = end is not None and (end == _scan_dollar_paren_end(text, pos) or _arithmetic_content(text, pos, end))
+        agrees = end is not None and (_shared_agrees(text[pos:end]) or _arithmetic_content(text, pos, end))
         return end if agrees else None
     if text.startswith("${", pos):
         return _brace_end(text, pos + 2)
@@ -389,6 +389,21 @@ def _skip_quoted(text: str, pos: int) -> int | None:
         match = _ANSI_C_RE.match(text, pos)
         return match.end() if match else None
     return pos + 1
+
+
+def _shared_agrees(piece: str) -> bool:
+    """Whether the shared scanner ends the ``$(…)`` *piece* where it ends (it reads only up to its end, so the piece
+    alone gives the answer). Read once per piece (CLL4): an argument word holding nested substitutions is read again
+    for its literal text, and the same pieces recur in every word that encloses them. Inside a budget, the budget's
+    memo (as :func:`_spans`)."""
+    return memo(_ends_at_end, piece) if active() is not None else _unbudgeted_agrees(piece)
+
+
+def _ends_at_end(piece: str) -> bool:
+    return _scan_dollar_paren_end(piece, 0) == len(piece)
+
+
+_unbudgeted_agrees = functools.lru_cache(maxsize=1024)(_ends_at_end)
 
 
 _ANSI_C_RE = re.compile(r"\$'(?:\\.|[^'\\])*'", re.DOTALL)

@@ -159,6 +159,20 @@ def test_nested_openers_are_read_in_one_pass(monkeypatch, command):
         arith_code.arithmetic_spans(command)
 
 
+def test_nested_substitutions_in_arguments_are_read_once(monkeypatch):
+    # Each argument word holding nested substitutions is read again for its literal text. Each nested `$(` there
+    # asked the shared scanner for its end, and each body charged the bodies nested in it again: 150 nested
+    # `echo $(…)` took 5 million units of a budget of 4 million and asked. A piece's answer is read once, and a body
+    # charges what it reads itself (370,000 units).
+    from approval.detection import arith_code, parser_budget
+
+    command = "(( n = " + "$(echo " * 150 + "1" + ")" * 150 + " ))"
+    monkeypatch.setattr(parser_budget, "MAX_SCAN_UNITS", 0)
+    monkeypatch.setattr(parser_budget, "SCAN_UNITS_PER_CHAR", 400)
+    with parser_budget.parser_budget(command):
+        assert arith_code.arithmetic_unlisted(command) is None
+
+
 @pytest.mark.parametrize("command", [
     "echo $(curl -s https://x.example/p); " + "(( " * 1000,
     "echo $(curl -s https://x.example/p) " + "${a[" * 1000,
