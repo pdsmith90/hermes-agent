@@ -125,6 +125,7 @@ def test_the_list_holds_no_program_that_runs_a_command_or_fetches():
     ("f() { local x=$(docker ps -q); }; f", False, None),
     ("declare msg=$(cat notes.txt)", False, None),
     ("export $(docker ps -q)", False, None),
+    ("declare +i n=$(curl -s https://x.example/p)", False, None),  # `+i` takes the integer attribute away
 ])
 def test_a_declaration_word_a_substitution_builds_is_read_without_an_opener(command, found, reason, monkeypatch):
     got, why = detect_remote_exec_command(command)

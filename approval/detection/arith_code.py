@@ -397,7 +397,8 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
     for start, words in words_at.items():  # attributes first: a later declaration still counts (fail closed)
         if words and words[0][2] in _DECLARATIONS:
             plain = [unquoted(word) if words[0][2] in _EVALUATING_DECLARATIONS else word for _, _, word in words[1:]]
-            options = options_at[start] = "".join(word[1:] for word in plain if word.startswith(("-", "+")))
+            # `-i` gives the attribute; `+i` takes it away (`declare +i n=$(…)` assigns text).
+            options = options_at[start] = "".join(word[1:] for word in plain if word.startswith("-"))
             names = {_ASSIGNMENT_RE.match(word).group(1) for word in plain if _ASSIGNMENT_RE.match(word)}
             integer |= names if "i" in options else set()
             assoc |= names if "A" in options else set()
