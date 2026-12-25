@@ -37,7 +37,7 @@ from approval.detection.arith_code import (
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
     data_heredoc_bodies, one_command_substitution, substitution_body)
-from approval.detection.variant_case import is_quote_stripped, original_case
+from approval.detection.variant_case import original_case, skips_closed_list
 
 GRAMMAR_FAMILIES = frozenset({"lua", "tcl", "jimsh", "expect", "r"})
 _STDIN_SCRIPT_WORDS = frozenset({"-"})
@@ -332,8 +332,9 @@ def _word_match(text: str, start: int, end: int) -> _SpanMatch:
 
 def _unlisted_match(text: str) -> _SpanMatch | None:
     """:func:`arith_code.arithmetic_unlisted` as a match: the fetch reason when the substitution spells a fetch. A
-    variant that took the quotes out of a substitution's body is not read (:func:`variant_case.quote_stripped`)."""
-    if not may_run_in_arithmetic(text) or is_quote_stripped(text) or (found := arithmetic_unlisted(text)) is None:
+    variant that took the quotes out of a substitution's body or joined the lines is not read
+    (:func:`variant_case.skip_closed_list`)."""
+    if not may_run_in_arithmetic(text) or skips_closed_list(text) or (found := arithmetic_unlisted(text)) is None:
         return None
     return (_ArithmeticMatch if found[1] else _ClosedListMatch)(found[0], found[0] + 1)
 

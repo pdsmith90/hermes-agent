@@ -31,11 +31,12 @@ def original_case(text: str) -> str | None:
 _STRIPPED: dict[int, str] = {}
 
 
-def quote_stripped(variant: str) -> str:
-    """*variant*, kept as a detection variant that takes the quotes out of what the command-word walker reads as a
-    command word (the deobfuscated variant): there a ``$(…)`` the walker takes for a word loses the quotes of its
-    body, so ``jq '.a | .b'`` reads as a pipe. The closed list of group (d) reads only variants that keep quoting
-    (fix round 1, CLMF5); the fetch reading reads them all. Kept by identity, for the most recent ones."""
+def skip_closed_list(variant: str) -> str:
+    """*variant*, kept as a detection variant whose structure the closed list of group (d) must not read; the fetch
+    reading reads every variant. Two kinds (fix round 1): the deobfuscated variant takes the quotes out of what the
+    command-word walker reads as a command word, and there a ``$(…)`` the walker takes for a word loses the quotes
+    of its body, so ``jq '.a | .b'`` reads as a pipe (CLMF5); the whitespace-squeezed variant joins every line, so a
+    heredoc body reads as words of its owner's line (CLMF7). Kept by identity, for the most recent ones."""
     if variant:
         with _LOCK:
             _STRIPPED.pop(id(variant), None)
@@ -45,8 +46,8 @@ def quote_stripped(variant: str) -> str:
     return variant
 
 
-def is_quote_stripped(text: str) -> bool:
-    """Whether *text*, or the variant it was lowered from, is a recent :func:`quote_stripped` variant. False for
+def skips_closed_list(text: str) -> bool:
+    """Whether *text*, or the variant it was lowered from, is a recent :func:`skip_closed_list` variant. False for
     any other text, and for one evicted (the closed list then reads it: fail closed)."""
     text = original_case(text) or text
     return _STRIPPED.get(id(text)) is text

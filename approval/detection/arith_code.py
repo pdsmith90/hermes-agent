@@ -79,10 +79,15 @@ def arithmetic_unlisted(text: str) -> tuple[int, bool] | None:
     reads a file. The span is read as the evaluator gets it (:func:`_evaluated`). *spells a fetch* is whether that
     substitution's text names curl or wget in some reading. None when every substitution runs listed programs.
     Callers ask :func:`may_run_in_arithmetic` first, which is cheap; text it rejects holds none."""
+    bodies = None
     for opened, closed in _merged(_spans(text)):
         piece = unquoted(text[opened:closed])
         if "$(" not in piece and "`" not in piece:
             continue
+        if "<<" in text:  # a heredoc body a program reads that runs none of it as shell (CLMF7)
+            bodies = _nonrunner_bodies(text) if bodies is None else bodies
+            if any(start <= opened and closed <= end for start, end in bodies):
+                continue
         evaluated = _evaluated(text[opened:closed])
         if (found := _first_unlisted(evaluated)) is not None:
             return opened, bool(_SPELLED_FETCH_RE.search(unquoted(evaluated[found[0]:found[1]])))
@@ -99,6 +104,116 @@ def _merged(spans) -> list[tuple[int, int]]:
         else:
             merged.append([opened, closed])
     return [(opened, closed) for opened, closed in merged]
+
+
+# The heredoc owners that run nothing of the body as shell (fix round 1, CLMF7), a closed list: cat and tee (bare or
+# in /bin or /usr/bin), `git commit` / `git tag` reading the message from stdin, gh reading a body file, and python3
+# or node reading their program from stdin (code of another language: its own rules read it). The owner line is one
+# simple command with no expansion, group or substitution; text before it is bash_reader's closed prefix grammar.
+_NONRUNNER_RE = re.compile(
+    r"\s*(?:(?:/usr)?/bin/)?(?P<data>cat|tee)(?=\s|$)"
+    r"|\s*git\s+(?:commit|tag)\s(?=.*(?<!\S)(?:-F\s*-|--file(?:=|\s+)-)(?!\S))"
+    r"|\s*gh\s+[\w-]+\s+[\w-]+\s(?=.*(?<!\S)(?:--body-file|-F)(?:=|\s))"
+    r"|\s*(?:(?:/usr)?/bin/)?(?:python3?|node)\s+-(?=\s|$)")
+# A script's extension, taken off a written file's name before shell_heredoc's run-later check: a script in a plain
+# directory runs only when later text names it, and nothing may follow a unit that writes one.
+_SCRIPT_EXTENSION_RE = re.compile(r"\.(?:sh|bash|zsh|ksh|fish|py|pl|rb|js|mjs|ts|php|lua|r|ps1)$", re.IGNORECASE)
+
+
+def _nonrunner_bodies(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each heredoc body of *text* that a :data:`_NONRUNNER_RE` owner reads and no shell runs: the
+    owner's line is that one simple command, the text before it is the closed prefix grammar or earlier such units,
+    and a unit that writes a file (a plain path no shell sources) has only whitespace and further cat or tee units
+    after it (``cat > x.sh <<'EOF' … EOF`` then ``bash x.sh`` stays code). An unquoted body counts only when it
+    expands nothing (``$(``, ``$((``, ``$[``, ``${``, a backtick): bash runs those itself. Empty past an unparsable or
+    unterminated heredoc, and from the first unit that fails (fail closed)."""
+    from approval.detection.shell_heredoc import _find_heredoc_close, _scan_heredoc_command_unit
+
+    accepted, start, ok_until = [], 0, 0  # (line start, end of its bodies, bodies, writes a file, cat or tee)
+    while start < len(text):
+        end, specs, unknown, operators, _owner = _scan_heredoc_command_unit(text, start)
+        if unknown:
+            break
+        if not specs:
+            start = end + 1
+            continue
+        cursor, bodies = end + 1, []
+        for delimiter, strip_tabs, quoted, _opener in specs:
+            if (close := _find_heredoc_close(text, cursor, delimiter, strip_tabs, joins_continuations=not quoted)) is None:
+                break
+            bodies.append((cursor, close, quoted))
+            cursor = close
+        owner = None if operators or len(bodies) < len(specs) else _nonrunner_owner(text[start:end])
+        if owner is None or not _prefix_runs_nothing(text[ok_until:start]):
+            break
+        accepted.append((start, cursor, bodies, *owner))
+        start = ok_until = cursor
+    found, tail_clear = [], not text[ok_until:].strip()
+    for k in range(len(accepted) - 1, -1, -1):
+        line_start, _end, bodies, writes, data = accepted[k]
+        if tail_clear or not writes:
+            found += [(s, e) for s, e, quoted in bodies if quoted or not _body_expands(text[s:e])]
+        tail_clear = tail_clear and data and not text[accepted[k - 1][1] if k else 0:line_start].strip()
+    return found
+
+
+def _nonrunner_owner(line: str) -> tuple[bool, bool] | None:
+    """``(writes a file, is cat or tee)`` for a heredoc owner line of :data:`_NONRUNNER_RE` whose redirections and
+    tee's arguments write only plain files no shell sources, ``/dev/null`` or nothing; None for any other line."""
+    from approval.detection.shell_heredoc import _CODE_FILE_RE, _PLAIN_PATH_RE, _REDIRECTION_RE, _TEE_ARGS_RE
+
+    masked = _mask_simple_quotes(line)
+    if (match := _NONRUNNER_RE.match(line)) is None or any(char in masked for char in "$`(){}"):
+        return None
+    targets = []
+    for redirect in _REDIRECTION_RE.finditer(masked):
+        fd, operator, word = redirect.groups()
+        if operator in ("<<", "<<-", "<"):
+            continue
+        if operator not in (">", ">>", ">|") or fd not in ("", "1", "2"):
+            return None
+        targets.append(word)
+    if match.group("data") == "tee":
+        targets += [word for tee in _TEE_ARGS_RE.finditer(masked) for word in tee.group(1).split()
+                    if not word.startswith("-")]
+    targets = [target for target in targets if target != "/dev/null"]
+    if not all(_PLAIN_PATH_RE.fullmatch(t) and not _CODE_FILE_RE.search(_SCRIPT_EXTENSION_RE.sub("", t)) for t in targets):
+        return None
+    return bool(targets), match.group("data") is not None
+
+
+def _prefix_runs_nothing(prefix: str) -> bool:
+    """Whether *prefix*, the text before a heredoc owner, is bash_reader's closed prefix grammar with no redirection,
+    group or the words shell_heredoc names that may read the body or change what runs."""
+    from approval.detection.bash_reader import first_foreign_command
+    from approval.detection.shell_heredoc import _PREFIX_SYNTAX, _PREFIX_WORD_RE
+
+    return not any(marker in prefix for marker in _PREFIX_SYNTAX) and not _PREFIX_WORD_RE.search(prefix) and \
+        first_foreign_command(prefix) >= len(prefix)
+
+
+def _body_expands(body: str) -> bool:
+    """Whether the unquoted heredoc body *body* may run a substitution in arithmetic when bash expands it: a ``$((``,
+    ``$[``, ``${`` or backtick, or a ``$(…)`` whose body holds another expansion or has no end. A ``$(…)`` without
+    one runs its command and only puts the output in the text; arithmetic in it has no substitution to run. The
+    detection variants drop a body's backslashes, so ``\\$(`` reads as ``$(`` (fail closed)."""
+    if "`" in body:
+        return True
+    k = body.find("$")
+    while k >= 0:
+        if body.startswith(("$((", "$[", "${"), k):
+            return True
+        if body.startswith("$(", k):
+            if (end := _scan_dollar_paren_end(body, k)) is None:
+                return True
+            inner = body[k + 2:end - 1]
+            if "$" in inner or "`" in inner:
+                return True
+            k = end
+        else:
+            k += 1
+        k = body.find("$", k)
+    return False
 
 
 def _evaluated(span: str) -> str:
