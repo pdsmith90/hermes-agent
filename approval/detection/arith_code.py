@@ -872,7 +872,10 @@ def _tr_closed(args: list[str]) -> bool:
 # of fields, operators, numbers, plain string literals and a closed list of builtins. Off it: string escapes
 # (`"\u0024"`), `@` formats, `$` variables and `$ENV`, `implode`, `ascii`, `env`, `input`, `-f`, `--arg` and the like.
 # Fix round 2 (CLFMF2): `-C` and `-a` print escape sequences, so both are off; jq reads its options after the filter
-# too, and an expansion anywhere may build one (`--help` prints backticks).
+# too, and an expansion anywhere may build one (`--help` prints backticks). CLFMF4: `fromjson` decodes any character
+# from a quote, a backslash and plain text, and `tojson` makes the quote and the backslash, so both are off.
+# `tostring` of an array makes them too (`[["a"]|tostring]|tostring` is `["[\"a\"]"]`), but no builtin left on the
+# list decodes an escape.
 _JQ_FLAGS = frozenset("rcesnjMSR")
 _JQ_LONG = frozenset({"--raw-output", "--compact-output", "--exit-status", "--slurp", "--null-input",
                       "--join-output", "--monochrome-output", "--sort-keys", "--raw-input", "--tab"})
@@ -887,7 +890,7 @@ _JQ_BUILTINS = frozenset({
     "elif", "else", "end", "and", "or", "true", "false", "null", "range", "limit", "to_entries", "from_entries",
     "with_entries", "del", "recurse", "ascii_downcase", "ascii_upcase", "arrays", "objects", "numbers",
     "strings", "booleans", "nulls", "iterables", "scalars", "isnan", "infinite", "nan", "paths", "leaf_paths",
-    "indices", "index", "rindex", "count", "tostring", "tojson", "fromjson", "todate", "fromdate", "now",
+    "indices", "index", "rindex", "count", "tostring", "todate", "fromdate", "now",
     "splits", "getpath", "transpose", "until", "while", "repeat", "reduce", "foreach", "as", "try", "catch",
     "error", "halt", "debug", "input_line_number"})
 
