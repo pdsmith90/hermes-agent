@@ -37,13 +37,7 @@ def skip_closed_list(variant: str) -> str:
     command-word walker reads as a command word, and there a ``$(…)`` the walker takes for a word loses the quotes
     of its body, so ``jq '.a | .b'`` reads as a pipe (CLMF5); the whitespace-squeezed variant joins every line, so a
     heredoc body reads as words of its owner's line (CLMF7). Kept by identity, for the most recent ones."""
-    if variant:
-        with _LOCK:
-            _STRIPPED.pop(id(variant), None)
-            _STRIPPED[id(variant)] = variant
-            while len(_STRIPPED) > _KEPT:
-                del _STRIPPED[next(iter(_STRIPPED))]
-    return variant
+    return _keep(_STRIPPED, variant)
 
 
 def skips_closed_list(text: str) -> bool:
@@ -51,6 +45,33 @@ def skips_closed_list(text: str) -> bool:
     any other text, and for one evicted (the closed list then reads it: fail closed)."""
     text = original_case(text) or text
     return _STRIPPED.get(id(text)) is text
+
+
+_UNMARKED: dict[int, str] = {}
+
+
+def starts_unmarked(variant: str) -> str:
+    """*variant*, kept as a detection variant into which no command-start marker was written (each source's first
+    variant): every line break in it is the command's own. The variants that mark command starts write ``$((`` as
+    ``$(⏎(``; in this one ``$(⏎(`` is a command substitution whose body opens a subshell, as bash reads it (fix
+    round 1, CLMF1). Kept by identity, for the most recent ones."""
+    return _keep(_UNMARKED, variant)
+
+
+def is_unmarked(text: str) -> bool:
+    """Whether *text*, or the variant it was lowered from, is a recent :func:`starts_unmarked` variant."""
+    text = original_case(text) or text
+    return _UNMARKED.get(id(text)) is text
+
+
+def _keep(registry: dict[int, str], variant: str) -> str:
+    if variant:
+        with _LOCK:
+            registry.pop(id(variant), None)
+            registry[id(variant)] = variant
+            while len(registry) > _KEPT:
+                del registry[next(iter(registry))]
+    return variant
 
 
 def _lower_preserving_flags(command: str) -> str:

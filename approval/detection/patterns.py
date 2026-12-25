@@ -35,7 +35,7 @@ from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRI
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
-from approval.detection.variant_case import _lower_preserving_flags, skip_closed_list  # re-exported
+from approval.detection.variant_case import _lower_preserving_flags, skip_closed_list, starts_unmarked  # re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
     AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason, may_run_in_arithmetic)
@@ -1736,7 +1736,7 @@ def _single_command_detection_variants(
     # ambiguous input stays byte-for-byte intact.
     grep_safe, _ = _grep_safe_detection_variant(normalized)
     seen = {grep_safe}
-    yield grep_safe
+    yield starts_unmarked(grep_safe)  # its line breaks are the command's own (CLMF1)
 
     def fresh(variant: str) -> bool:
         if not variant or variant in seen:

@@ -17,8 +17,10 @@ import functools
 import re
 import shlex
 
-from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, memo
+from approval.detection.parser_budget import (
+    _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
 from approval.detection.shell_heredoc import _mask_simple_quotes
+from approval.detection.variant_case import is_unmarked
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
 _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])", re.IGNORECASE)
@@ -236,17 +238,172 @@ def _first_unlisted(text: str) -> tuple[int, int] | None:
     """``(start, end)`` in *text* (evaluated arithmetic) of the first ``$(…)`` or backtick whose body runs anything
     but a listed program. Quotes and backslashes hide none here: the evaluator expands a subscript's text again, so a
     ``$(`` inside quotes counts (fail closed). An unclosed one counts."""
-    pos = 0
+    pos, unmarked = 0, is_unmarked(text)
     while match := _SUBSTITUTION_OPEN_RE.search(text, pos):
         start = match.start()
-        if arithmetic := _ARITHMETIC_OPEN_RE.match(text, start):  # an arithmetic expansion: its text is read on
-            pos = arithmetic.end()
+        if (opened := _arithmetic_opener(text, start, unmarked)) is not None:  # its text is read on
+            pos = opened
             continue
         tick = text[start] == "`"
-        end = _scan_backtick_end(text, start) if tick else _scan_dollar_paren_end(text, start)
+        end = _scan_backtick_end(text, start) if tick else substitution_end(text, start)
         if end is None or not _runs_listed(text[start + (1 if tick else 2):end - 1]):
             return start, len(text) if end is None else end
         pos = end
+    return None
+
+
+def _arithmetic_opener(text: str, start: int, unmarked: bool) -> int | None:
+    """The end of the opener when the ``$(`` at *start* opens an arithmetic expansion, else None. ``$((`` is one
+    only when bash reads it so (:func:`is_arithmetic_expansion`). The variants that mark command starts write it as
+    ``$(⏎(``: there, and only in a variant that may hold such marks (not :func:`variant_case.is_unmarked`), that form
+    is read with the line break taken out; in the command's own text it is a substitution whose body opens a
+    subshell. *text* is evaluated arithmetic or a substitution body."""
+    if text.startswith("$((", start):
+        return start + 3 if is_arithmetic_expansion(text, start) else None
+    if unmarked or not (marked := _ARITHMETIC_OPEN_RE.match(text, start)) or not text.startswith("$(", start):
+        return None
+    end = substitution_end(text, start)
+    content = text[start + 2:end - 1].lstrip(" \t\n") if end is not None else ""
+    return marked.end() if content.startswith("(") and content.endswith(")") and _balanced(content[1:-1]) else None
+
+
+def is_arithmetic_expansion(text: str, start: int) -> bool:
+    """Whether the ``$((`` at *start* is an arithmetic expansion as bash decides (subst.c, ``param_expand``): the text
+    up to the ``)`` that closes the ``$(`` starts with ``(`` and ends with ``)``, and its parentheses between those
+    balance. ``$((a) + (b))`` and ``$((docker ps -q) | wc -l)`` are command substitutions."""
+    end = substitution_end(text, start)
+    return end is not None and _arithmetic_content(text, start, end)
+
+
+def _arithmetic_content(text: str, start: int, end: int) -> bool:
+    content = text[start + 2:end - 1]
+    return content.startswith("(") and content.endswith(")") and _balanced(content[1:-1])
+
+
+def _balanced(text: str) -> bool:
+    """bash's ``chk_arithsub``: the parentheses of *text*, outside quotes, never close more than they opened and end
+    balanced."""
+    depth, k = 0, 0
+    while k < len(text):
+        char = text[k]
+        if char == "\\":
+            k += 1
+        elif char in "'\"":
+            if (k := text.find(char, k + 1)) < 0:
+                return False
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth < 0:
+                return False
+        k += 1
+    return depth == 0
+
+
+def substitution_end(text: str, start: int) -> int | None:
+    """The offset after the ``)`` that ends the ``$(`` at *start* where bash ends it (fix round 1, CLMF2): every
+    unquoted ``(`` counts, so a subshell, ``<(…)``, ``>(…)``, ``f()`` and an arithmetic expansion's parentheses do;
+    quotes, ``$'…'``, ``${…}`` and backslashes hide what they hold; a nested ``$(`` ends the same way and must end
+    where the shared scanner (``parser_budget._scan_dollar_paren_end``) ends it, which the command-start walker reads
+    nested bodies by. None where this reading cannot tell the end: a comment, a heredoc, ``case`` (its patterns end
+    in ``)``), a backtick body holding a parenthesis, no end, or nesting too deep (fail closed)."""
+    return _paren_end(text, start + 2)
+
+
+def _paren_end(text: str, pos: int) -> int | None:
+    try:
+        return _bash_end(text, pos)
+    except RecursionError:
+        return None
+
+
+_BODY_STOP_RE = re.compile(r"""[\\'"`$()#<]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
+
+
+def _bash_end(text: str, pos: int) -> int | None:
+    """:func:`substitution_end` from *pos*, the first offset of the body."""
+    depth, begin = 1, pos
+    while match := _BODY_STOP_RE.search(text, pos):
+        pos, char = match.start(), match.group()
+        if char in ("case", "esac") or (char == "#" and (pos == 0 or text[pos - 1] in " \t\n;&|()")):
+            return None
+        if char == "<" and text.startswith("<<", pos):
+            if not text.startswith("<<<", pos):
+                return None
+            pos += 3
+            continue
+        if char in "()":
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                charge(pos - begin)
+                return pos + 1
+            pos += 1
+            continue
+        pos = _skip_quoted(text, pos)
+        if pos is None:
+            return None
+    return None
+
+
+def _skip_quoted(text: str, pos: int) -> int | None:
+    """The offset after the quoted text, escape, backtick body or expansion at *pos* (a stop of
+    :data:`_BODY_STOP_RE` that is no parenthesis), or *pos* + 1 for a ``$``, ``#`` or ``<`` that opens none."""
+    char = text[pos]
+    if char == "\\":
+        return pos + 2
+    if char == "'":
+        end = text.find("'", pos + 1)
+        return None if end < 0 else end + 1
+    if char == '"':
+        return _double_quoted_end(text, pos + 1)
+    if char == "`":
+        end = _scan_backtick_end(text, pos)
+        return None if end is None or "(" in text[pos:end] or ")" in text[pos:end] else end
+    if text.startswith("$(", pos):  # an arithmetic expansion's end need not agree: no walker reads its text as commands
+        end = _bash_end(text, pos + 2)
+        agrees = end is not None and (end == _scan_dollar_paren_end(text, pos) or _arithmetic_content(text, pos, end))
+        return end if agrees else None
+    if text.startswith("${", pos):
+        return _brace_end(text, pos + 2)
+    if text.startswith("$'", pos):
+        match = _ANSI_C_RE.match(text, pos)
+        return match.end() if match else None
+    return pos + 1
+
+
+_ANSI_C_RE = re.compile(r"\$'(?:\\.|[^'\\])*'", re.DOTALL)
+
+
+def _double_quoted_end(text: str, pos: int) -> int | None:
+    """The offset after the ``"`` that closes double-quoted text whose first character is at *pos*."""
+    while pos < len(text):
+        char = text[pos]
+        if char == '"':
+            return pos + 1
+        if char == "\\":
+            pos += 2
+        elif char == "`" or (char == "$" and text.startswith(("$(", "${"), pos)):
+            if (pos := _skip_quoted(text, pos)) is None:
+                return None
+        else:
+            pos += 1
+    return None
+
+
+def _brace_end(text: str, pos: int) -> int | None:
+    """The offset after the ``}`` that closes the ``${`` before *pos*: a bare ``{`` nests, as bash counts it."""
+    depth = 1
+    while pos < len(text):
+        char = text[pos]
+        if char in "{}":
+            depth += 1 if char == "{" else -1
+            if depth == 0:
+                return pos + 1
+            pos += 1
+        elif char in "\\'\"`" or (char == "$" and text.startswith(("$(", "${", "$'"), pos)):
+            if (pos := _skip_quoted(text, pos)) is None:
+                return None
+        else:
+            pos += 1
     return None
 
 
@@ -498,7 +655,11 @@ def _wget_writes_nothing(args: list[str]) -> bool:
 
 
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
-    """The offset of the *closer* that balances an *opener* just before *start*, or the end of *text*."""
+    """The offset of the *closer* that balances an *opener* just before *start*, or the end of *text*. A parenthesis
+    closes where bash closes it (:func:`substitution_end`'s reading: a ``$((…))`` inside counts whole), and where that
+    reading cannot tell, the shared scanner's."""
+    if opener == "(" and (end := _paren_end(text, start)) is not None:
+        return end - 1
     depth = 1
     for kind, i, _j, quote in _scan_shell(text, start, subst="uq", comments=True):
         if kind != "char" or quote is not None:
@@ -535,9 +696,11 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
             opened = _skip_blanks(text, words[0][1]) + 2
             spans.append((opened, _closing(text, opened, "(", ")")))
         elif head == "[[":
-            for k, (_, _, word) in enumerate(words):
+            for k, (_, word_end, word) in enumerate(words):
                 if word in _ARITHMETIC_OPERATORS:
                     spans += [words[n][:2] for n in (k - 1, k + 1) if 0 < n < len(words)]
+                elif word_end == len(text) and "$(" in word:  # a body whose end no reading tells: fail closed
+                    spans.append(words[k][:2])
         elif head == "let":
             spans += [word[:2] for word in words[1:]]
         elif head in _EVALUATING_DECLARATIONS:
@@ -594,7 +757,11 @@ def _expansion_spans(text: str, start: int, end: int, assoc: set) -> list[tuple[
     for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
         if kind == "subst":
             body = i + (1 if text[i] == "`" else 2)
-            if text.startswith("$((", i):
+            # `$((`: its end where bash ends it (the shared scanner stops at its first `)`). A `$((` bash reads as a
+            # command substitution counts whole, wherever it stands (fail closed): the closed list reads its body.
+            if text.startswith("$((", i) and (close := _paren_end(text, i + 2)) is not None:
+                spans.append((i + 3, close - 2) if _arithmetic_content(text, i, close) else (i, close))
+            elif text.startswith("$((", i):
                 spans.append((i + 3, j - 1))
             spans += _expansion_spans(text, body, j - 1, assoc)
         elif quote == "'":
@@ -632,6 +799,23 @@ def _skip_blanks(text: str, pos: int) -> int:
     return pos
 
 
+def _word_end(text: str, word_start: int, word_end: int) -> int:
+    """The end of the word the shared scanner read as ``text[word_start:word_end]`` when each ``$(`` in it ends where
+    bash ends it (:func:`substitution_end`): ``$( (true); x )`` and ``$((x) | y)`` are one word. A ``$(`` whose end
+    this reading cannot tell runs the word to the end of *text* (fail closed)."""
+    from approval.detection.patterns import _read_shell_word
+
+    pos = word_start
+    while (opened := text.find("$(", pos, word_end)) >= 0:
+        if (end := substitution_end(text, opened)) is None:
+            return len(text)
+        if end > word_end:
+            word_end = end if end >= len(text) or text[end].isspace() or text[end] in ";&|<>()" else \
+                max(end, _read_shell_word(text, end)[1])
+        pos = end
+    return word_end
+
+
 def _words(text: str, start: int) -> list[tuple[int, int, str]]:
     """``(start, end, raw)`` of each word of the simple command at *start*, up to its separator; ``[[``'s ``&&`` and
     ``||`` are stepped over."""
@@ -640,6 +824,8 @@ def _words(text: str, start: int) -> list[tuple[int, int, str]]:
     words, pos, in_test = [], start, False
     while pos < len(text):
         word_start, word_end, word = _read_shell_word(text, pos)
+        if (bash_end := _word_end(text, word_start, word_end)) != word_end:
+            word_end, word = bash_end, text[word_start:bash_end]
         if word_start == word_end:
             if in_test and text.startswith(("&&", "||"), word_start):
                 pos = word_start + 2
