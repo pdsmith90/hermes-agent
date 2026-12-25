@@ -146,3 +146,13 @@ def test_each_detection_call_spends_its_own_budget_on_the_spans():
         before = budget.remaining
         arith_code._spans(text)
         assert budget.remaining < before - 1
+
+
+def test_the_unbudgeted_floor_reads_the_spans_once_per_text():
+    # The remote-exec floor runs outside a budget; there the fetch reading and the closed list share one computation.
+    from approval.detection import arith_code
+
+    text = "(( n = $(nproc) )); let 'a[$(wc -l < f)]=1' # unbudgeted"
+    arith_code._unbudgeted_spans.cache_clear()
+    first = arith_code._spans(text)
+    assert arith_code._spans(text) is first and arith_code._unbudgeted_spans.cache_info().hits == 1
