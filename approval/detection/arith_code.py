@@ -60,13 +60,15 @@ _SUBSTITUTION_OPEN_RE = re.compile(r"\$\(|`")
 # `$((`, also as the variants that mark command starts write it (`$(\n(`): a line break after `$(` and after `(`.
 _ARITHMETIC_OPEN_RE = re.compile(r"\$\((?:[ \t]*\n[ \t\n]*)?\(")
 _SPELLED_FETCH_RE = re.compile(r"curl|wget", re.IGNORECASE)
+_DECLARING_RE = re.compile(r"(?<![\w-])(?:declare|local|typeset)(?![\w-])")
 
 
 def may_run_in_arithmetic(text: str) -> bool:
-    """Whether *text* may hold a command substitution in arithmetic: an opener of an arithmetic context and a ``$(``
-    or backtick, quotes taken out (``$''(``). Text without both holds none of :func:`arithmetic_unlisted`'s."""
+    """Whether *text* may hold a command substitution in arithmetic: an opener of an arithmetic context, or a
+    declaration that evaluates its words (``local $(…)`` assigns what the substitution prints, subscripts too), and a
+    ``$(`` or backtick, quotes taken out (``$''(``). Text without both holds none of :func:`arithmetic_unlisted`'s."""
     plain = unquoted(text)
-    return ("$(" in plain or "`" in plain) and bool(_MAY_EVALUATE_RE.search(text))
+    return ("$(" in plain or "`" in plain) and bool(_MAY_EVALUATE_RE.search(text) or _DECLARING_RE.search(plain))
 
 
 def arithmetic_unlisted(text: str) -> tuple[int, bool] | None:
