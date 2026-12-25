@@ -32,7 +32,8 @@ import re
 import shlex
 
 from approval.detection.arith_code import (
-    arithmetic_fetch, fetch_writes_no_file, marks_in_code, unquoted, word_in_arithmetic)
+    arithmetic_fetch, arithmetic_unlisted, fetch_writes_no_file, marks_in_code, may_run_in_arithmetic, unquoted,
+    word_in_arithmetic)
 from approval.detection.group_stdin import group_procsub_fetch
 from approval.detection.shell_heredoc import (
     data_heredoc_bodies, one_command_substitution, substitution_body)
@@ -62,11 +63,18 @@ _SUBSTITUTION_DESCRIPTION = "execute remote content via command substitution"
 _STATUS_HINT = (". To check an HTTP status, compare it as a string instead, for example "
                 "[[ \"$(curl -s -o /dev/null -w '%{http_code}' URL)\" == 200 ]] or [ \"$(curl …)\" = 200 ]; "
                 "for a range such as any 2xx, match a pattern, for example [[ \"$(curl …)\" == 2?? ]]")
+# The reason of a substitution in arithmetic that runs a program off the closed list and spells no fetch.
+_CLOSED_LIST_DESCRIPTION = ("a command substitution in arithmetic runs an unlisted program: inside arithmetic a $(…) "
+                            "may run only a listed program that prints a local value, such as wc, date, nproc, stat "
+                            "or jq")
 
 
 def finding_reason(match, description: str) -> str:
     """The reason the remote-exec floor gives for *match*, what the rule with *description* found: a fetch the
-    matcher found in arithmetic adds how to check a status. Nothing reads the text a second time for it."""
+    matcher found in arithmetic adds how to check a status, and a program off the closed list names the list.
+    Nothing reads the text a second time for it."""
+    if isinstance(match, _ClosedListMatch):
+        return _CLOSED_LIST_DESCRIPTION + _STATUS_HINT
     return description + _STATUS_HINT if isinstance(match, _ArithmeticMatch) else description
 
 
@@ -314,8 +322,19 @@ class _ArithmeticMatch(_SpanMatch):
     """A match on a fetch that stands in arithmetic: its reason says how to check a status (:func:`finding_reason`)."""
 
 
+class _ClosedListMatch(_SpanMatch):
+    """A match on a substitution in arithmetic that runs a program off the closed list and spells no fetch."""
+
+
 def _word_match(text: str, start: int, end: int) -> _SpanMatch:
     return (_ArithmeticMatch if word_in_arithmetic(text, start, end) else _SpanMatch)(start, end)
+
+
+def _unlisted_match(text: str) -> _SpanMatch | None:
+    """:func:`arith_code.arithmetic_unlisted` as a match: the fetch reason when the substitution spells a fetch."""
+    if not may_run_in_arithmetic(text) or (found := arithmetic_unlisted(text)) is None:
+        return None
+    return (_ArithmeticMatch if found[1] else _ClosedListMatch)(found[0], found[0] + 1)
 
 
 class GrammarPipeMatcher:
@@ -419,7 +438,8 @@ class FetchSubstitutionCommandMatcher:
             # Quoting may split the name, and arithmetic evaluation joins it again (``let 'a[$(c''url …)]=1'``).
             if _FETCH_WORD_RE.search(unquoted(text)) and (fetch := arithmetic_fetch(text)) is not None:
                 return _ArithmeticMatch(fetch, fetch + 1)
-            return None
+            # Inside arithmetic only a listed program may run, however a name is built (``$(${C}url …)``).
+            return _unlisted_match(text)
         # A data heredoc holds in the lowered variant and in its original case: `CAT` and `TIMEOUT` are other
         # programs (fix round 3, FD2MF6), and no reading of the lowered text is given up.
         lists, readings, cased = None, None, original_case(text)
@@ -437,6 +457,8 @@ class FetchSubstitutionCommandMatcher:
         # Arithmetic bash evaluates outside a list (`arr[$(curl …)]=1`, `[[ $(curl …) -eq 1 ]]`; review F2N5).
         if (fetch := arithmetic_fetch(text)) is not None:
             return _ArithmeticMatch(fetch, fetch + 1)
+        if (match := _unlisted_match(text)) is not None:
+            return match
         # A carrier's quotes may stand between `=` and `(` (`eval arr="($(curl …))"`): it drops them (fix-2 F2MF1).
         # A carrier's code may also assign the fetched text or evaluate it (`eval "x=$(curl …)"`; review FN5).
         if "=(" not in text.translate(_QUOTING_CHARS) and not _REPARSE_HINT_RE.search(text):

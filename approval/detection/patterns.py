@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.variant_case import _lower_preserving_flags  # re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
-    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason)
+    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason, may_run_in_arithmetic)
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, _eval_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
@@ -2339,9 +2339,9 @@ def _detect_remote_exec(command: str, depth: int) -> tuple:
                 return (True, finding_reason(match, description))
     spliced, unbalanced = _carried_command_text(command)
     for text in dict.fromkeys((*unbalanced, *((spliced,) if spliced != command else ()))):
-        # Every floor rule needs a fetch, so text that cannot spell one (outside comments) is not read again.
+        # Every floor rule needs a fetch or (the closed list) a substitution in arithmetic: other text is not read again.
         code = "".join(text[i:j] for kind, i, j, _ in _scan_shell(text, comments=True) if kind != "comment")
-        if not _FETCH_HINT_RE.search(_normalize_command_for_detection(code)):
+        if not _FETCH_HINT_RE.search(code := _normalize_command_for_detection(code)) and not may_run_in_arithmetic(code):
             continue
         if depth >= _MAX_CARRIED_DEPTH:
             return (True, _CARRIED_DEPTH_DESCRIPTION)

@@ -17,7 +17,7 @@ import functools
 import re
 import shlex
 
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.shell_heredoc import _mask_simple_quotes
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
@@ -43,6 +43,134 @@ def unquoted(text: str) -> str:
     return text.replace("\\\n", "").translate(_QUOTING_CHARS)
 
 
+# The programs a command substitution may run inside arithmetic (the closed list, round 3 group (d)): each prints a
+# local value, and none can fetch or run another command. By what they print:
+ARITHMETIC_PROGRAMS = frozenset({
+    "nproc", "getconf", "id", "tput",  # the machine, the user and the terminal
+    "date", "stat", "du", "df", "ls", "pwd", "basename", "dirname",  # times, sizes and names of local files
+    "wc", "cat", "head", "tail", "cut", "tr", "uniq", "sort", "grep", "jq",  # counts and fields of local text
+    "echo", "printf", "expr", "seq",  # literal text and numbers
+})
+# Options by which a listed program could still run one, read on its argument words without quotes: sort's
+# --compress-program (any prefix from --co), and ugrep's --filter where grep is ugrep. printf is read apart: `-v`
+# assigns, and a subscript in the name runs a command.
+_PROGRAM_OPTIONS_THAT_RUN = {"sort": "--co", "grep": "--filter"}
+_PLAIN_NAME_RE = re.compile(r"[\w.-]+|/(?:usr/)?bin/[\w.-]+")
+_SUBSTITUTION_OPEN_RE = re.compile(r"\$\(|`")
+# `$((`, also as the variants that mark command starts write it (`$(\n(`): a line break after `$(` and after `(`.
+_ARITHMETIC_OPEN_RE = re.compile(r"\$\((?:[ \t]*\n[ \t\n]*)?\(")
+_SPELLED_FETCH_RE = re.compile(r"curl|wget", re.IGNORECASE)
+
+
+def may_run_in_arithmetic(text: str) -> bool:
+    """Whether *text* may hold a command substitution in arithmetic: an opener of an arithmetic context and a ``$(``
+    or backtick, quotes taken out (``$''(``). Text without both holds none of :func:`arithmetic_unlisted`'s."""
+    plain = unquoted(text)
+    return ("$(" in plain or "`" in plain) and bool(_MAY_EVALUATE_RE.search(text))
+
+
+def arithmetic_unlisted(text: str) -> tuple[int, bool] | None:
+    """``(start of the span, spells a fetch)`` for the first stretch of *text* bash evaluates as arithmetic in which
+    a ``$(…)`` or backtick runs anything but :data:`ARITHMETIC_PROGRAMS` by a plain name: a fetch however spelled, a
+    name an expansion or quoting builds (``${X:-curl}``, ``${C}url``, ``w""get``), a variable, an assignment before
+    the name, any other program. Every command counts, in pipelines, lists and nested substitutions; ``$(< FILE)``
+    reads a file. The span is read as the evaluator gets it (:func:`_evaluated`). *spells a fetch* is whether that
+    substitution's text names curl or wget in some reading. None when every substitution runs listed programs.
+    Callers ask :func:`may_run_in_arithmetic` first, which is cheap; text it rejects holds none."""
+    for opened, closed in _merged(_spans(text)):
+        piece = unquoted(text[opened:closed])
+        if "$(" not in piece and "`" not in piece:
+            continue
+        evaluated = _evaluated(text[opened:closed])
+        if (found := _first_unlisted(evaluated)) is not None:
+            return opened, bool(_SPELLED_FETCH_RE.search(unquoted(evaluated[found[0]:found[1]])))
+    return None
+
+
+def _merged(spans) -> list[tuple[int, int]]:
+    """*spans* with the overlapping ones joined, so that each character is read once (a subscript in a ``let`` word,
+    a ``$(( … ))`` in ``(( … ))``, spans that run to the end of an unclosed text)."""
+    merged: list[list[int]] = []
+    for opened, closed in sorted(spans):
+        if merged and opened < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], closed)
+        else:
+            merged.append([opened, closed])
+    return [(opened, closed) for opened, closed in merged]
+
+
+def _evaluated(span: str) -> str:
+    """The text of *span* as the arithmetic evaluator gets it: the word's quotes taken out as bash takes them out
+    (single-quoted text as written, ``\\$``, ``\\```, ``\\"`` and ``\\\\`` resolved in double quotes, a backslash-newline
+    joined), each substitution the shell runs first kept as written, so that its body keeps its own quoting."""
+    out = []
+    for kind, i, j, quote in _scan_shell(span, subst="uq"):
+        if kind == "quote":
+            continue
+        if kind == "esc":
+            char = span[i + 1]
+            out.append("" if char == "\n" else char if quote is None or char in '$`"\\' else span[i:j])
+            continue
+        out.append(span[i:j])
+    return "".join(out)
+
+
+def _first_unlisted(text: str) -> tuple[int, int] | None:
+    """``(start, end)`` in *text* (evaluated arithmetic) of the first ``$(…)`` or backtick whose body runs anything
+    but a listed program. Quotes and backslashes hide none here: the evaluator expands a subscript's text again, so a
+    ``$(`` inside quotes counts (fail closed). An unclosed one counts."""
+    pos = 0
+    while match := _SUBSTITUTION_OPEN_RE.search(text, pos):
+        start = match.start()
+        if arithmetic := _ARITHMETIC_OPEN_RE.match(text, start):  # an arithmetic expansion: its text is read on
+            pos = arithmetic.end()
+            continue
+        tick = text[start] == "`"
+        end = _scan_backtick_end(text, start) if tick else _scan_dollar_paren_end(text, start)
+        if end is None or not _runs_listed(text[start + (1 if tick else 2):end - 1]):
+            return start, len(text) if end is None else end
+        pos = end
+    return None
+
+
+def _runs_listed(body: str) -> bool:
+    """Whether every command of the substitution body *body* (each pipeline and list element, the substitutions
+    nested in it, a subshell's or a group's commands) is a listed program named by a plain word: a bare name, or
+    ``/bin/`` or ``/usr/bin/`` and a name. A command of redirections only (``< FILE``) reads a file."""
+    from approval.detection.patterns import _iter_shell_command_starts
+
+    for start in _iter_shell_command_starts(body):
+        words = _simple_command(body, start)
+        if not words:
+            continue
+        name, args = words[0], [unquoted(word) for word in words[1:]]
+        if not _PLAIN_NAME_RE.fullmatch(name) or name.rsplit("/", 1)[-1] not in ARITHMETIC_PROGRAMS:
+            return False
+        program = name.rsplit("/", 1)[-1]
+        if program == "printf" and args and (args[0].startswith("-") or "$" in args[0] or "`" in args[0]):
+            return False
+        if (option := _PROGRAM_OPTIONS_THAT_RUN.get(program)) and any(arg.startswith(option) for arg in args):
+            return False
+    return True
+
+
+def _simple_command(text: str, pos: int) -> list[str]:
+    """The words of the simple command at *pos*, redirections and their targets left out, up to its end."""
+    from approval.detection.patterns import _SHELL_REDIRECTION_RE, _read_shell_word, _skip_shell_whitespace
+
+    words = []
+    while pos < len(text):
+        if redirect := _SHELL_REDIRECTION_RE.match(text, _skip_shell_whitespace(text, pos)):
+            pos = _read_shell_word(text, redirect.end())[1]
+            continue
+        word_start, word_end, word = _read_shell_word(text, pos)
+        if word_start == word_end:
+            break
+        words.append(word)
+        pos = word_end
+    return words
+
+
 def arithmetic_fetch(text: str) -> int | None:
     """Where in *text* a fetch's command substitution starts whose output bash evaluates as arithmetic, or None. Every
     such fetch counts, one that can print only numbers too (the fallback of group (d), item 107): a status check
@@ -51,7 +179,7 @@ def arithmetic_fetch(text: str) -> int | None:
     the span's start is the result."""
     if not _MAY_EVALUATE_RE.search(text) or not (_FETCH_OPEN_RE.search(text) or _FETCH_OPEN_RE.search(unquoted(text))):
         return None
-    spans = arithmetic_spans(text)
+    spans = _spans(text)
     for fetch, _end in _fetch_starts(text, 0, len(text)):
         if any(opened <= fetch < closed for opened, closed in spans):
             return fetch
@@ -86,6 +214,12 @@ def marks_in_code(code: str, marks: list[int]) -> bool:
     if not marks or ("=" not in code and not _MAY_EVALUATE_RE.search(code)):
         return False
     return any(opened <= mark < closed for mark in marks for opened, closed in _code_spans(code))
+
+
+@functools.lru_cache(maxsize=64)
+def _spans(text: str) -> tuple:
+    """:func:`arithmetic_spans` once per text: the fetch reading and the closed list read the same spans."""
+    return tuple(arithmetic_spans(text))
 
 
 @functools.lru_cache(maxsize=64)
@@ -282,6 +416,10 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
                     spans += [words[n][:2] for n in (k - 1, k + 1) if 0 < n < len(words)]
         elif head == "let":
             spans += [word[:2] for word in words[1:]]
+        elif head in _EVALUATING_DECLARATIONS:
+            for word_start, word_end, word in words[1:]:
+                if _declared_word_evaluates(unquoted(word), "i" in options_at[start], integer, assoc):
+                    spans.append((word_start, word_end))
         else:
             for word_start, word_end, word in words[1:] if head in _DECLARATIONS else words:
                 if (assignment := _assignment(text, word_start, word_end)) is None:
@@ -308,6 +446,21 @@ def _assignment(text: str, start: int, end: int):
     if text.startswith("+=", pos, end):
         pos += 1
     return (match.group(1), subscript, pos + 1) if text.startswith("=", pos, end) else None
+
+
+def _declared_word_evaluates(plain: str, integer_option: bool, integer: set, assoc: set) -> bool:
+    """Whether bash evaluates the argument word of ``declare``, ``local`` or ``typeset`` whose text without quotes is
+    *plain* as arithmetic, by a closed list: an option, a bare ``NAME``, and ``NAME=VALUE`` / ``NAME+=VALUE`` of a
+    name with no integer attribute are not; nor is ``NAME[…]`` of an associative array without one. Any other word
+    is, whole: a subscript, an integer's value, or a word an expansion builds (``declare "$x"`` assigns what
+    ``x`` holds)."""
+    if plain.startswith(("-", "+")) or _NAME_RE.fullmatch(plain):
+        return False
+    name = _ASSIGNMENT_RE.match(plain)
+    is_integer = integer_option or bool(name and name.group(1) in integer)
+    if _NAME_VALUE_RE.match(plain):
+        return is_integer
+    return not (name and name.group(2) and name.group(1) in assoc and not is_integer)
 
 
 def _expansion_spans(text: str, start: int, end: int, assoc: set) -> list[tuple[int, int]]:
@@ -377,22 +530,3 @@ def _words(text: str, start: int) -> list[tuple[int, int, str]]:
             break
         pos = word_end
     return words
-        elif head in _EVALUATING_DECLARATIONS:
-            for word_start, word_end, word in words[1:]:
-                if _declared_word_evaluates(unquoted(word), "i" in options_at[start], integer, assoc):
-                    spans.append((word_start, word_end))
-def _declared_word_evaluates(plain: str, integer_option: bool, integer: set, assoc: set) -> bool:
-    """Whether bash evaluates the argument word of ``declare``, ``local`` or ``typeset`` whose text without quotes is
-    *plain* as arithmetic, by a closed list: an option, a bare ``NAME``, and ``NAME=VALUE`` / ``NAME+=VALUE`` of a
-    name with no integer attribute are not; nor is ``NAME[…]`` of an associative array without one. Any other word
-    is, whole: a subscript, an integer's value, or a word an expansion builds (``declare "$x"`` assigns what
-    ``x`` holds)."""
-    if plain.startswith(("-", "+")) or _NAME_RE.fullmatch(plain):
-        return False
-    name = _ASSIGNMENT_RE.match(plain)
-    is_integer = integer_option or bool(name and name.group(1) in integer)
-    if _NAME_VALUE_RE.match(plain):
-        return is_integer
-    return not (name and name.group(2) and name.group(1) in assoc and not is_integer)
-
-
