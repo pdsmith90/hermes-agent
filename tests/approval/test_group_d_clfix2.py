@@ -151,7 +151,7 @@ def test_xpg_echo_makes_echo_read_escapes(setter, escapes):
     is named by a literal word that is none of the option-setting or code-running builtins (a closed reading)."""
     from approval.detection.arith_code import arithmetic_unlisted
 
-    found = arithmetic_unlisted(setter + "; (( n = $(echo \"$x\") ))")
+    found = arithmetic_unlisted(setter + "\n(( n = $(echo \"$x\") ))")
     assert (found is not None) is escapes
     assert arithmetic_unlisted("(( n = $(echo \"$x\") ))") is None
     assert arithmetic_unlisted("(( $(echo \"$x\" | wc -c) > 1 ))") is None
