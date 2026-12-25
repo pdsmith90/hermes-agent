@@ -37,10 +37,9 @@ _CLOSED_REASON = "inside arithmetic a $(…) may run only a listed program that 
 
 _ROWS_FILE = pathlib.Path(__file__).with_name("group_d_closed_rows.jsonl")
 _ROWS = [json.loads(line) for line in _ROWS_FILE.read_text(encoding="utf-8").splitlines()]
-# Known false blocks, kept as the verdict they should have: a quoted `|` in the argument of a listed program in a
-# substitution that opens `(( … ))`. The detection variant that takes the quotes out of command words reads that
-# substitution as a command word (it reads `((` as two subshells), so `length` there reads as a command.
-_KNOWN_FALSE_BLOCKS = {"k-jq-sq", "k-jq-dq"}
+# Known false blocks, kept as the verdict they should have. None since fix round 1 (CLMF5): the closed list no longer
+# reads the variant that takes the quotes out of command words, which read `(( $(jq '.a | length' f) ))` as a pipe.
+_KNOWN_FALSE_BLOCKS: set[str] = set()
 
 # No fetch is spelled in these substitutions: the reason names the closed list.
 _CLOSED_LIST_ROWS = [

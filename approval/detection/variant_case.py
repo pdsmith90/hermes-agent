@@ -28,6 +28,30 @@ def original_case(text: str) -> str | None:
     return entry[1]
 
 
+_STRIPPED: dict[int, str] = {}
+
+
+def quote_stripped(variant: str) -> str:
+    """*variant*, kept as a detection variant that takes the quotes out of what the command-word walker reads as a
+    command word (the deobfuscated variant): there a ``$(…)`` the walker takes for a word loses the quotes of its
+    body, so ``jq '.a | .b'`` reads as a pipe. The closed list of group (d) reads only variants that keep quoting
+    (fix round 1, CLMF5); the fetch reading reads them all. Kept by identity, for the most recent ones."""
+    if variant:
+        with _LOCK:
+            _STRIPPED.pop(id(variant), None)
+            _STRIPPED[id(variant)] = variant
+            while len(_STRIPPED) > _KEPT:
+                del _STRIPPED[next(iter(_STRIPPED))]
+    return variant
+
+
+def is_quote_stripped(text: str) -> bool:
+    """Whether *text*, or the variant it was lowered from, is a recent :func:`quote_stripped` variant. False for
+    any other text, and for one evicted (the closed list then reads it: fail closed)."""
+    text = original_case(text) or text
+    return _STRIPPED.get(id(text)) is text
+
+
 def _lower_preserving_flags(command: str) -> str:
     """Lowercase a detection variant for the pattern pass while keeping dash-prefixed tokens
     byte-for-byte, so case-dependent flags keep their distinction. All dangerous patterns are
