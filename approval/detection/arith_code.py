@@ -926,15 +926,16 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
     from approval.detection.patterns import _iter_shell_command_starts
 
     words_at = {start: _words(text, start) for start in sorted(_iter_shell_command_starts(text))}
-    integer, assoc, options_at = set(), set(), {}
+    integer, declared, options_at = set(), {}, {}
     for start, words in words_at.items():  # attributes first: a later declaration still counts (fail closed)
         if words and words[0][2] in _DECLARATIONS:
             plain = [unquoted(word) if words[0][2] in _EVALUATING_DECLARATIONS else word for _, _, word in words[1:]]
             # `-i` gives the attribute; `+i` takes it away (`declare +i n=$(…)` assigns text).
             options = options_at[start] = "".join(word[1:] for word in plain if word.startswith("-"))
-            names = {_ASSIGNMENT_RE.match(word).group(1) for word in plain if _ASSIGNMENT_RE.match(word)}
+            names = declared[start] = {_ASSIGNMENT_RE.match(word).group(1) for word in plain
+                                       if _ASSIGNMENT_RE.match(word)}
             integer |= names if "i" in options else set()
-            assoc |= names if "A" in options else set()
+    assoc = _associative(text, words_at, declared, options_at)
     spans = _expansion_spans(text, 0, len(text), assoc)
     for start, words in words_at.items():
         if text.startswith("((", start):
@@ -956,7 +957,8 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
             spans += [word[:2] for word in words[1:]]
         elif head in _EVALUATING_DECLARATIONS:
             for word_start, word_end, word in words[1:]:
-                if _declared_word_evaluates(unquoted(word), "i" in options_at[start], integer, assoc):
+                if _declared_word_evaluates(unquoted(word), "i" in options_at[start], integer,
+                                            functools.partial(assoc.holds, pos=word_start)):
                     spans.append((word_start, word_end))
         else:
             for word_start, word_end, word in words[1:] if head in _DECLARATIONS else words:
@@ -965,7 +967,7 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
                         break  # the command's name: its arguments are no assignments
                     continue
                 name, subscript, value = assignment
-                if subscript is not None and name not in assoc:
+                if subscript is not None and not assoc.holds(name, word_start):
                     spans.append(subscript)
                 if name in integer and not text.startswith("(", word_end):  # a list is group (c)'s reading
                     spans.append((value, word_end))
@@ -986,22 +988,156 @@ def _assignment(text: str, start: int, end: int):
     return (match.group(1), subscript, pos + 1) if text.startswith("=", pos, end) else None
 
 
-def _declared_word_evaluates(plain: str, integer_option: bool, integer: set, assoc: set) -> bool:
+def _declared_word_evaluates(plain: str, integer_option: bool, integer: set, is_assoc) -> bool:
     """Whether bash evaluates the argument word of ``declare``, ``local`` or ``typeset`` whose text without quotes is
     *plain* as arithmetic, by a closed list: an option, a bare ``NAME``, and ``NAME=VALUE`` / ``NAME+=VALUE`` of a
-    name with no integer attribute are not; nor is ``NAME[…]`` of an associative array without one. Any other word
-    is, whole: a subscript, an integer's value, or a word an expansion builds (``declare "$x"`` assigns what
-    ``x`` holds)."""
+    name with no integer attribute are not; nor is ``NAME[…]`` of an associative array (*is_assoc* of the name, at
+    the word) without one. Any other word is, whole: a subscript, an integer's value, or a word an expansion builds
+    (``declare "$x"`` assigns what ``x`` holds)."""
     if plain.startswith(("-", "+")) or _NAME_RE.fullmatch(plain):
         return False
     name = _ASSIGNMENT_RE.match(plain)
     is_integer = integer_option or bool(name and name.group(1) in integer)
     if _NAME_VALUE_RE.match(plain):
         return is_integer
-    return not (name and name.group(2) and name.group(1) in assoc and not is_integer)
+    return not (name and name.group(2) and is_assoc(name.group(1)) and not is_integer)
 
 
-def _expansion_spans(text: str, start: int, end: int, assoc: set) -> list[tuple[int, int]]:
+class _Associative:
+    """Where a name reads as an associative array (fix round 1, CLMF4): only where bash makes it one at the point of
+    use. ``globals``: ``(name, start)`` of a ``declare -A`` / ``typeset -A`` at the top level of the script, run
+    unconditionally; ``locals``: ``(name, start, body)`` of one at the top level of a function body (``body`` a
+    ``[open, close]`` list), which counts inside that body only. A global one does not count inside a function body
+    when any function declares the name (bash's scoping is dynamic: a caller's ``local m`` hides it)."""
+
+    def __init__(self, globals_=(), locals_=(), bodies=(), shadowed=frozenset()):
+        self.globals, self.locals, self.bodies, self.shadowed = list(globals_), list(locals_), list(bodies), shadowed
+
+    def holds(self, name: str, pos: int) -> bool:
+        if not self.globals and not self.locals:
+            return False
+        inside = [body for body in self.bodies if body[0] < pos < body[1]]
+        innermost = min(inside, key=lambda body: body[1] - body[0]) if inside else None
+        if any(n == name and start < pos for n, start in self.globals) and (
+                innermost is None or name not in self.shadowed):
+            return True
+        return any(n == name and start < pos and body is innermost for n, start, body in self.locals)
+
+
+_NO_ASSOCIATIVE = _Associative()
+# A command that could take the attribute away where this reading does not see it, or read a script it does not.
+_UNSEEN_COMMANDS = frozenset({"case", "eval", "source", ".", "builtin", "command", "exec", "coproc", "time"})
+_OPENERS, _CLOSERS = frozenset({"if", "while", "until", "for", "select"}), frozenset({"fi", "done"})
+# A function's name and `()` before its body's `{` (a detection variant may break the line inside the parentheses).
+_FUNCTION_HEAD_RE = re.compile(
+    r"(?:^|[\s;&|(){}])(?:(?:function[ \t]+)?[\w.:-]+[ \t]*\([ \t\n]*\)|function[ \t]+[\w.:-]+)[ \t\n]*\Z")
+_PREFIX_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+
+
+def _head(text: str, words: list) -> str:
+    """The command name of a simple command's *words*, after its assignment words, without quotes."""
+    return next((unquoted(word) for _, _, word in _line_words(text, words)
+                 if not _PREFIX_ASSIGNMENT_RE.match(word)), "")
+
+
+def _associative(text: str, words_at: dict, declared: dict, options_at: dict) -> _Associative:
+    """The ``declare -A`` names of *text* and where each holds (:class:`_Associative`), read from the structure around
+    each declaration: none when the text holds a heredoc, a ``case``, ``eval`` or another command of
+    :data:`_UNSEEN_COMMANDS`, or a command name an expansion builds. A declaration counts when it is not inside a
+    group, a subshell, a substitution, a loop or an ``if``, does not follow ``&&``, ``||``, ``|`` or ``&``, is not
+    piped or sent to the background, and no ``unset`` runs but at the top level before it."""
+    candidates = [start for start, names in declared.items() if "A" in options_at[start] and names]
+    if not candidates or re.search(r"<<(?!<)", text):
+        return _NO_ASSOCIATIVE
+    heads = {start: _head(text, words) for start, words in words_at.items() if words}
+    if any(head in _UNSEEN_COMMANDS or "$" in head or "`" in head for head in heads.values()):
+        return _NO_ASSOCIATIVE
+    if (frames_at := _frames(text, heads)) is None:
+        return _NO_ASSOCIATIVE
+    unsets = [start for start, head in heads.items() if head == "unset"]
+    bodies = {id(frame): frame[1] for frames in frames_at.values() for frame in frames if frame[0] == "function"}
+    shadowed = {name for start, names in declared.items() if heads[start] in _EVALUATING_DECLARATIONS
+                and "g" not in options_at[start] and any(f[0] == "function" for f in frames_at[start])
+                for name in names}
+    globals_, locals_ = [], []
+    for start in candidates:
+        frames, head, words = frames_at[start], heads[start], _line_words(text, words_at[start])
+        plain = [unquoted(word) for _, _, word in words[1:]]
+        options = "".join(word[1:] for word in plain if word.startswith("-"))
+        names = {_ASSIGNMENT_RE.match(word).group(1) for word in plain if _ASSIGNMENT_RE.match(word)}
+        if "A" not in options or set(options) & set("pfFg") - ({"g"} if not frames else set()):
+            continue
+        if not _runs_alone(text, words) or any(char in word for _, _, word in words[1:] for char in "$`"):
+            continue
+        if any(not (u < start and not frames_at[u]) for u in unsets):
+            continue
+        if not frames and head in ("declare", "typeset"):
+            globals_ += [(name, start) for name in names]
+        elif frames and frames[-1][0] == "function" and head in _EVALUATING_DECLARATIONS:
+            locals_ += [(name, start, frames[-1][1]) for name in names]
+    return _Associative(globals_, locals_, bodies.values(), shadowed) if globals_ or locals_ else _NO_ASSOCIATIVE
+
+
+def _line_words(text: str, words: list) -> list:
+    """*words* up to the first line break between two of them: the shared word reader steps over line breaks, and
+    the next line is a command of its own."""
+    for k in range(1, len(words)):
+        if "\n" in text[words[k - 1][1]:words[k][0]]:
+            return words[:k]
+    return words
+
+
+def _frames(text: str, heads: dict) -> dict | None:
+    """The structure each command start of *heads* stands in: a list of frames, outermost first, each
+    ``(kind, [open, close])`` with kind ``(``, ``{``, ``function`` (a function body's brace), ``keyword`` (``if`` …
+    ``fi``, a loop … ``done``) or ``$`` (a substitution's body). None when the text does not balance."""
+    events = []  # (pos, order, action, kind): order 0 closes before a start is read, 2 opens after
+    for kind, i, j, quote in _scan_shell(text, 0, subst="uq", comments=True):
+        if kind == "subst":
+            events += [(i, 2, "open", "$"), (j if j is not None else len(text), 0, "close", "$")]
+        elif kind == "char" and quote is None and text[i] in "()":
+            events.append((i, 2 if text[i] == "(" else 0, "open" if text[i] == "(" else "close", "("))
+        elif kind == "char" and quote is None and text[i] == "{" and (i == 0 or text[i - 1].isspace() or
+                                                                      text[i - 1] in "(;&|)"):
+            events.append((i, 2, "open", "function" if _FUNCTION_HEAD_RE.search(text[max(0, i - 256):i]) else "{"))
+    for start, head in heads.items():
+        if head == "}":
+            events.append((start, 0, "close", "{"))
+        elif head in _OPENERS or head in _CLOSERS:
+            events.append((start, 2 if head in _OPENERS else 0, "open" if head in _OPENERS else "close", "keyword"))
+    events += [(start, 1, "start", None) for start in heads]
+    stack, frames_at = [], {}
+    for pos, _order, action, kind in sorted(events, key=lambda event: event[:2]):
+        if action == "start":
+            frames_at[pos] = list(stack)
+        elif action == "open":
+            stack.append((kind, [pos, len(text)]))
+        elif not stack or (kind == "{") != (stack[-1][0] in ("{", "function")) or (
+                kind != "{" and stack[-1][0] != kind):
+            return None
+        else:
+            stack.pop()[1][1] = pos
+    return frames_at
+
+
+def _runs_alone(text: str, words: list) -> bool:
+    """Whether the simple command of *words* runs whenever the list it stands in runs: no ``&&``, ``||``, ``|`` or
+    ``&`` before it (line breaks a detection variant writes are stepped over), and no pipe or ``&`` after it."""
+    before = text[:words[0][0]].rstrip(" \t\n")
+    if before.endswith(("&", "|")):
+        return False
+    from approval.detection.patterns import _SHELL_REDIRECTION_RE, _read_shell_word
+
+    pos = words[-1][1]
+    while (pos := _skip_blanks(text, pos)) < len(text):
+        if not (redirect := _SHELL_REDIRECTION_RE.match(text, pos)):
+            break
+        pos = _read_shell_word(text, redirect.end())[1]
+    after = text[pos:pos + 2]
+    return not (after[:1] in ("|", "&") and after not in ("||", "&&"))
+
+
+def _expansion_spans(text: str, start: int, end: int, assoc: _Associative) -> list[tuple[int, int]]:
     """``$(( … ))``, ``$[ … ]`` and the subscript of ``${NAME[…]}`` (NAME not associative) in ``text[start:end]``,
     outside single quotes."""
     spans, single = [], []
@@ -1021,7 +1157,7 @@ def _expansion_spans(text: str, start: int, end: int, assoc: set) -> list[tuple[
             spans.append((i + 2, _closing(text, i + 2, "[", "]")))
     single_set = set(single)
     for match in _SUBSCRIPT_REF_RE.finditer(text, start, end):
-        if match.start() not in single_set and match.group(1) not in assoc and \
+        if match.start() not in single_set and not assoc.holds(match.group(1), match.start()) and \
                 text[match.end():match.end() + 2] not in ("@]", "*]"):
             spans.append((match.end(), _closing(text, match.end(), "[", "]")))
     return spans
