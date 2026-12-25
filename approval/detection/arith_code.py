@@ -18,7 +18,8 @@ import re
 import shlex
 
 from approval.detection.parser_budget import (
-    _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
+    ParserBudgetExceeded, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo,
+    parser_budget)
 from approval.detection.shell_heredoc import _mask_simple_quotes
 from approval.detection.variant_case import is_unmarked
 
@@ -79,8 +80,27 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
     Callers ask :func:`may_run_in_arithmetic` first, which is cheap; text it rejects holds none. *unmarked*: whether
     no command-start marker is written into *text* (by default, whether it is a :func:`variant_case.starts_unmarked`
     variant)."""
-    bodies, unmarked = None, is_unmarked(text) if unmarked is None else unmarked
-    for opened, closed in _merged(_spans(text)):
+    unmarked = is_unmarked(text) if unmarked is None else unmarked
+    if active() is not None:
+        return _unlisted(text, unmarked, _spans(text))
+    # The remote-exec floor runs unbudgeted: the closed list takes a budget of its own and fails closed when the
+    # command is too complex to read in it (fix round 1, CLL4).
+    if (spans := _unbudgeted_spans(text)) is None:
+        return TOO_COMPLEX
+    try:
+        with parser_budget(text):
+            return _unlisted(text, unmarked, spans)
+    except ParserBudgetExceeded:
+        return TOO_COMPLEX
+
+
+# What :func:`arithmetic_unlisted` gives for a command too complex to read in its budget: it blocks.
+TOO_COMPLEX = (0, None)
+
+
+def _unlisted(text: str, unmarked: bool, spans) -> tuple[int, bool] | None:
+    bodies = None
+    for opened, closed in _merged(spans):
         piece = unquoted(text[opened:closed])
         if "$(" not in piece and "`" not in piece:
             continue
@@ -317,28 +337,44 @@ def _paren_end(text: str, pos: int) -> int | None:
 _BODY_STOP_RE = re.compile(r"""[\\'"`$()#<]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
 
 
+@functools.lru_cache(maxsize=16)
+def _ends(text: str) -> dict:
+    """The ends already read in *text* (fix round 1, CLL4): ``("(", pos)`` for :func:`_bash_end` and ``("scan[",
+    pos)`` for :func:`_closing`. A scan records the end of every parenthesis or bracket it opens and closes inside,
+    which a scan started there would find the same way (the reading at that offset carries no state), so nested
+    openers are read once: one linear pass, not one per opener."""
+    return {}
+
+
 def _bash_end(text: str, pos: int) -> int | None:
     """:func:`substitution_end` from *pos*, the first offset of the body."""
-    depth, begin = 1, pos
+    ends = _ends(text)
+    if ("(", pos) in ends:
+        return ends[("(", pos)]
+    depth, begin, opened = 1, pos, [pos]
     while match := _BODY_STOP_RE.search(text, pos):
         pos, char = match.start(), match.group()
         if char in ("case", "esac") or (char == "#" and (pos == 0 or text[pos - 1] in " \t\n;&|()")):
-            return None
+            break
         if char == "<" and text.startswith("<<", pos):
             if not text.startswith("<<<", pos):
-                return None
+                break
             pos += 3
             continue
         if char in "()":
             depth += 1 if char == "(" else -1
+            if char == "(":
+                opened.append(pos + 1)
+            else:
+                ends[("(", opened.pop())] = pos + 1
             if depth == 0:
                 charge(pos - begin)
                 return pos + 1
             pos += 1
             continue
-        pos = _skip_quoted(text, pos)
-        if pos is None:
-            return None
+        if (pos := _skip_quoted(text, pos)) is None:
+            break
+    ends.update((("(", start), None) for start in opened)  # each still open meets the same stop
     return None
 
 
@@ -416,7 +452,7 @@ def _runs_listed(body: str) -> bool:
         words, here_strings = _simple_command(body, start)
         if not words:
             continue
-        name = words[0][1:] if words[0].startswith("\\") else words[0]
+        name = words[0].removeprefix("\\")
         if not _PLAIN_NAME_RE.fullmatch(name) or name.rsplit("/", 1)[-1] not in ARITHMETIC_PROGRAMS:
             return False
         if not _arguments_print_no_code(name.rsplit("/", 1)[-1], words[1:], here_strings):
@@ -433,7 +469,7 @@ def _simple_command(text: str, pos: int) -> tuple[list[str], list[str]]:
     while pos < len(text):
         if redirect := _SHELL_REDIRECTION_RE.match(text, _skip_shell_whitespace(text, pos)):
             here = text.startswith("<<<", redirect.start())
-            target_start, pos, target = _read_shell_word(text, redirect.end() + here)
+            _, pos, target = _read_shell_word(text, redirect.end() + here)
             here_strings += [target] if here else []
             continue
         word_start, word_end, word = _read_shell_word(text, pos)
@@ -665,11 +701,11 @@ _JQ_BUILTINS = frozenset({
     "flatten", "reverse", "type", "has", "in", "not", "empty", "floor", "ceil", "round", "sqrt", "abs", "tonumber",
     "test", "contains", "inside", "startswith", "endswith", "ltrimstr", "rtrimstr", "split", "join", "if", "then",
     "elif", "else", "end", "and", "or", "true", "false", "null", "range", "limit", "to_entries", "from_entries",
-    "with_entries", "del", "recurse", "ascii_downcase", "ascii_upcase", "length", "arrays", "objects", "numbers",
+    "with_entries", "del", "recurse", "ascii_downcase", "ascii_upcase", "arrays", "objects", "numbers",
     "strings", "booleans", "nulls", "iterables", "scalars", "isnan", "infinite", "nan", "paths", "leaf_paths",
     "indices", "index", "rindex", "count", "tostring", "tojson", "fromjson", "todate", "fromdate", "now",
-    "splits", "ascii", "getpath", "transpose", "until", "while", "repeat", "reduce", "foreach", "as", "try", "catch",
-    "error", "halt", "debug", "input_line_number"} - {"ascii"})
+    "splits", "getpath", "transpose", "until", "while", "repeat", "reduce", "foreach", "as", "try", "catch",
+    "error", "halt", "debug", "input_line_number"})
 
 
 def _jq_closed(args: list[str]) -> bool:
@@ -704,7 +740,8 @@ def arithmetic_fetch(text: str) -> int | None:
     the span's start is the result."""
     if not _MAY_EVALUATE_RE.search(text) or not (_FETCH_OPEN_RE.search(text) or _FETCH_OPEN_RE.search(unquoted(text))):
         return None
-    spans = _spans(text)
+    if (spans := _spans(text)) is None:  # too complex for the closed list's budget: this reading has none (as before)
+        spans = arithmetic_spans(text)
     for fetch, _end in _fetch_starts(text, 0, len(text)):
         if any(opened <= fetch < closed for opened, closed in spans):
             return fetch
@@ -744,13 +781,18 @@ def marks_in_code(code: str, marks: list[int]) -> bool:
 def _spans(text: str) -> list[tuple[int, int]]:
     """:func:`arithmetic_spans` once per text and detection call: the fetch reading and the closed list read the same
     spans. Inside a budget, the budget's memo, not a cache across calls: a later call must spend its own budget on
-    them. Outside one (the remote-exec floor runs unbudgeted), a cache that no budgeted call reads."""
+    them. Outside one (the remote-exec floor runs unbudgeted), a cache that no budgeted call reads, computed in a
+    budget of its own: None when it runs out (fix round 1, CLL4)."""
     return memo(arithmetic_spans, text) if active() is not None else _unbudgeted_spans(text)
 
 
 @functools.lru_cache(maxsize=64)
-def _unbudgeted_spans(text: str) -> tuple:
-    return tuple(arithmetic_spans(text))
+def _unbudgeted_spans(text: str) -> tuple | None:
+    try:
+        with parser_budget(text):
+            return tuple(arithmetic_spans(text))
+    except ParserBudgetExceeded:
+        return None
 
 
 @functools.lru_cache(maxsize=64)
@@ -911,13 +953,20 @@ def _closing(text: str, start: int, opener: str, closer: str) -> int:
     reading cannot tell, the shared scanner's."""
     if opener == "(" and (end := _paren_end(text, start)) is not None:
         return end - 1
-    depth = 1
+    ends, key = _ends(text), "scan" + opener  # the shared scanner's ends, apart from _bash_end's
+    if (key, start) in ends:
+        return ends[(key, start)]
+    opened = [start]
     for kind, i, _j, quote in _scan_shell(text, start, subst="uq", comments=True):
-        if kind != "char" or quote is not None:
+        if kind != "char" or quote is not None or text[i] not in (opener, closer):
             continue
-        depth += (text[i] == opener) - (text[i] == closer)
-        if depth == 0:
+        if text[i] == opener:
+            opened.append(i + 1)
+            continue
+        ends[(key, opened.pop())] = i
+        if not opened:
             return i
+    ends.update(((key, at), len(text)) for at in opened)
     return len(text)
 
 
