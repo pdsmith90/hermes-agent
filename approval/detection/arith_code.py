@@ -13,6 +13,7 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
+import bisect
 import functools
 import re
 import shlex
@@ -60,8 +61,13 @@ _SUBSTITUTION_OPEN_RE = re.compile(r"\$\(|`")
 _ARITHMETIC_OPEN_RE = re.compile(r"\$\((?:[ \t]*\n[ \t\n]*)?\(")
 _SPELLED_FETCH_RE = re.compile(r"curl|wget", re.IGNORECASE)
 _DECLARING_RE = re.compile(r"(?<![\w-])(?:declare|local|typeset)(?![\w-])")
-# Text that may turn bash's `xpg_echo` on, so that echo reads backslash escapes without `-e` (fix round 2, CLFMF2).
-_ECHO_ESCAPES_RE = re.compile(r"shopt|xpg|BASHOPTS")
+# bash's `xpg_echo` makes echo read backslash escapes without `-e` (fix round 2, CLFMF2). Only a builtin turns it on,
+# so echo prints its expansions as they are only where every command of the text is named by a literal word (no
+# quote, escape or expansion in it) and none of these, the builtins that set options or run text as shell code.
+_ESCAPE_SETTERS = frozenset(("shopt", "eval", "source", ".", "trap", "enable", "mapfile", "readarray", "bind",
+                             "complete", "compgen", "fc"))
+_NAME_PREFIXES = frozenset(("builtin", "command", "exec"))
+_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
 
 
 def may_run_in_arithmetic(text: str) -> bool:
@@ -83,7 +89,8 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
     no command-start marker is written into *text* (by default, whether it is a :func:`variant_case.starts_unmarked`
     variant)."""
     bodies, unmarked = None, is_unmarked(text) if unmarked is None else unmarked
-    for opened, closed in _merged(_spans(text)):
+    spans, escapes = _merged(_spans(text)), None
+    for opened, closed in spans:
         piece = unquoted(text[opened:closed])
         if "$(" not in piece and "`" not in piece:
             continue
@@ -92,9 +99,38 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
             if any(start <= opened and closed <= end for start, end in bodies):
                 continue
         evaluated = _evaluated(text[opened:closed])
-        if (found := _first_unlisted(evaluated, unmarked, bool(_ECHO_ESCAPES_RE.search(text)))) is not None:
+        if escapes is None:
+            escapes = "echo" in text and _may_set_echo_escapes(text, spans)
+        if (found := _first_unlisted(evaluated, unmarked, escapes)) is not None:
             return opened, bool(_SPELLED_FETCH_RE.search(unquoted(evaluated[found[0]:found[1]])))
     return None
+
+
+def _may_set_echo_escapes(text: str, spans: list[tuple[int, int]]) -> bool:
+    """Whether a command of *text* may turn ``xpg_echo`` on: one whose name (after assignments, and after
+    ``builtin``, ``command`` or ``exec`` and their options) holds a quote, an escape or an expansion, or is one of
+    :data:`_ESCAPE_SETTERS`. Words in the arithmetic *spans* are no commands (what runs there runs in a substitution's
+    subshell, and :func:`_runs_listed` reads it), nor are the lines of a heredoc a program reads as data."""
+    from approval.detection.patterns import _iter_shell_command_starts
+
+    opens = [opened for opened, _ in spans]
+    data = _nonrunner_bodies(text) if "<<" in text else []
+    for start in _iter_shell_command_starts(text):
+        if (k := bisect.bisect_right(opens, start) - 1) >= 0 and start < spans[k][1]:
+            continue
+        if any(begin <= start < end for begin, end in data):
+            continue
+        words = _simple_command(text, start)[0]
+        while words and _ASSIGNMENT_WORD_RE.match(words[0]):
+            words = words[1:]
+        while words and words[0].removeprefix("\\") in _NAME_PREFIXES:
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] == "-a" else words[1:]
+        if words and (re.search(r"[$`'\"]", words[0]) or "\\" in words[0][1:]
+                      or words[0].removeprefix("\\").rsplit("/", 1)[-1] in _ESCAPE_SETTERS):
+            return True
+    return False
 
 
 def _merged(spans) -> list[tuple[int, int]]:
