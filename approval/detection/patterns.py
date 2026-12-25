@@ -38,7 +38,7 @@ from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATI
 from approval.detection.variant_case import _lower_preserving_flags, skip_closed_list, starts_unmarked  # re-exported
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.interpreter_grammar import (
-    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, finding_reason, may_run_in_arithmetic)
+    AWK_NAMES, AWK_SYSTEM_DESCRIPTION, GRAMMAR_MATCHERS, GRAMMAR_REMOTE_EXEC_RULES, awk_runs_command, closed_list_as_written, finding_reason, may_run_in_arithmetic)
 from approval.detection.remote_power import SshRemotePowerMatcher
 from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 from approval.detection.stdin_programs import PROCSUB_FETCH, STDIN_SCRIPT_PATH, carrier_splice, is_spliced_program, BARE_R_INTERPRETER, _bash_exec_payload, _eval_payload, EXTRA_INTERPRETER_NAME_RES, EXTRA_INTERPRETER_EXEC_FLAGS, EXTRA_INTERPRETER_WITH_ARG, EXTRA_INTERPRETER_ATTACHED_VALUE
@@ -2357,4 +2357,4 @@ def detect_remote_exec_command(command: str) -> tuple:
     Like the hardline and deny floors it reads the raw command too (``floors=True``): a heredoc
     body the dangerous-prompt layer drops as inert data still counts here. A command that a carrier
     (ssh, su, docker exec, ...) runs is read as a command of its own (_carried_command_text)."""
-    return _detect_remote_exec(command, 0)
+    return verdict if (verdict := _detect_remote_exec(command, 0))[0] else closed_list_as_written(command)  # CLMF3

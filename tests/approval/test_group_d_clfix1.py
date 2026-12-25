@@ -112,6 +112,35 @@ def test_dollar_double_paren_is_arithmetic_only_as_bash_decides(text, arithmetic
     assert is_arithmetic_expansion(text, 0) is arithmetic
 
 
+@pytest.mark.parametrize(("body", "listed"), [
+    # Literal text a listed program prints is evaluated again: it may hold no `$`, backtick or escape but \n and \t.
+    ("printf '%d\\n' 3", True),
+    ("date +%s", True),
+    ("stat -c %s f", True),
+    ('echo "$n"', True),
+    ("printf 'a[\\x24(id)]'", False),
+    ("echo 'a[$(id)]'", False),
+    ("date '+a[$(id)]'", False),
+    ("cat <<< 'a[$(id)]'", False),
+    ("grep --label='a[$(id)]' -H x -", False),
+    ("tr -d ' '", True),
+    ("tr a '\\044'", False),
+    ("jq '.a | length' f", True),
+    ("jq -r '@sh' f", False),
+    # sort's and grep's options form a closed list, and an argument before `--` may not expand.
+    ("sort -n -k2,2 -t, f", True),
+    ("sort -S 1K --compress-program=sh f", False),
+    ('sort $opts f', False),
+    ("sort -- $f", True),
+    ("grep -c -e x f", True),
+    ("grep --pager=sh x f", False),
+])
+def test_a_listed_body_prints_no_code(body, listed):
+    from approval.detection.arith_code import _runs_listed
+
+    assert _runs_listed(body) is listed
+
+
 def test_the_closed_list_fails_closed_when_its_budget_runs_out(monkeypatch):
     # The remote-exec floor runs outside a budget: the closed list's span work takes its own and blocks when it runs
     # out, with a reason that says the command is too complex to read.

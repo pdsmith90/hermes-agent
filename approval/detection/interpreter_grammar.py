@@ -339,6 +339,17 @@ def _unlisted_match(text: str) -> _SpanMatch | None:
     return (_ArithmeticMatch if found[1] else _ClosedListMatch)(found[0], found[0] + 1)
 
 
+def closed_list_as_written(command: str) -> tuple:
+    """The remote-exec floor's verdict from the closed list read on *command* as written, after every detection
+    variant found nothing (fix round 1, CLMF3): normalization drops a backslash inside single quotes, so in the
+    variants ``printf 'a[\\x24(…)]'`` reads as ``a[x24(…)]`` and the escape that prints a ``$`` is gone. The command
+    holds no command-start marker."""
+    if not may_run_in_arithmetic(command) or (found := arithmetic_unlisted(command, unmarked=True)) is None:
+        return (False, None)
+    return (True, finding_reason((_ArithmeticMatch if found[1] else _ClosedListMatch)(found[0], found[0] + 1),
+                                 _SUBSTITUTION_DESCRIPTION))
+
+
 class GrammarPipeMatcher:
     """``curl … | [wrappers] R --no-save``: an interpreter of :data:`GRAMMAR_FAMILIES` straight after a pipe
     from a fetch (behind the launchers ``patterns._PIPE_WRAPPERS_RE`` knows) whose argv reads its program from
