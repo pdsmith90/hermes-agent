@@ -777,6 +777,9 @@ def _one_word(word: str) -> bool:
             quote = None if quote == '"' else '"'
         elif (quote is None and char in "$`{*?[") or (char == "$" and word.startswith(("$@", "${@", "${!"), k)):
             return False
+        elif char in "$`" and (end := _expansion_end(word, k)) is not None:
+            k = end  # a substitution's own quotes are its body's
+            continue
         k += 1
     return "[@]" not in word
 
