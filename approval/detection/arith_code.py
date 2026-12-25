@@ -26,14 +26,20 @@ _FETCH_OPEN_RE = re.compile(r"(?:\$\(|`)\s*(?:[\w./~-]*/)?(?:curl|wget)(?![\w-])
 _MAY_EVALUATE_RE = re.compile(r"\(\(|\$\[|\[|(?<![\w-])let(?![\w-])|-(?:eq|ne|lt|le|gt|ge)(?![\w-])|-[A-Za-z]*i")
 _ARITHMETIC_OPERATORS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 _DECLARATIONS = frozenset({"declare", "local", "typeset", "readonly", "export"})
+# The declarations that read their words after quote removal and evaluate a quoted word's subscript or integer value
+# (``declare -i 'z=c[…]'``); ``readonly`` and ``export`` refuse a quoted subscript and run nothing there (bash 5.3).
+_EVALUATING_DECLARATIONS = frozenset({"declare", "local", "typeset"})
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
+_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+_NAME_VALUE_RE = re.compile(r"([A-Za-z_]\w*)\+?=")
 _SUBSCRIPT_REF_RE = re.compile(r"\$\{[#!]?([A-Za-z_]\w*)\[")
-# The characters bash takes out of a word before the word's text is evaluated as arithmetic.
+# The characters taken out of a word before its text is read as arithmetic: more than bash takes out (it keeps a
+# backslash inside single quotes), which fails closed.
 _QUOTING_CHARS = str.maketrans("", "", "\"'\\")
 
 
 def unquoted(text: str) -> str:
-    """*text* without its quotes, backslashes and line continuations: what arithmetic evaluation may see of it."""
+    """*text* without its quotes, backslashes and line continuations: at least what arithmetic evaluation may see."""
     return text.replace("\\\n", "").translate(_QUOTING_CHARS)
 
 
@@ -251,11 +257,12 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
     from approval.detection.patterns import _iter_shell_command_starts
 
     words_at = {start: _words(text, start) for start in sorted(_iter_shell_command_starts(text))}
-    integer, assoc = set(), set()
-    for words in words_at.values():  # attributes first: a later declaration still counts (fail closed)
+    integer, assoc, options_at = set(), set(), {}
+    for start, words in words_at.items():  # attributes first: a later declaration still counts (fail closed)
         if words and words[0][2] in _DECLARATIONS:
-            options = "".join(word[1:] for _, _, word in words[1:] if word.startswith(("-", "+")))
-            names = {_ASSIGNMENT_RE.match(word).group(1) for _, _, word in words[1:] if _ASSIGNMENT_RE.match(word)}
+            plain = [unquoted(word) if words[0][2] in _EVALUATING_DECLARATIONS else word for _, _, word in words[1:]]
+            options = options_at[start] = "".join(word[1:] for word in plain if word.startswith(("-", "+")))
+            names = {_ASSIGNMENT_RE.match(word).group(1) for word in plain if _ASSIGNMENT_RE.match(word)}
             integer |= names if "i" in options else set()
             assoc |= names if "A" in options else set()
     spans = _expansion_spans(text, 0, len(text), assoc)
@@ -370,3 +377,22 @@ def _words(text: str, start: int) -> list[tuple[int, int, str]]:
             break
         pos = word_end
     return words
+        elif head in _EVALUATING_DECLARATIONS:
+            for word_start, word_end, word in words[1:]:
+                if _declared_word_evaluates(unquoted(word), "i" in options_at[start], integer, assoc):
+                    spans.append((word_start, word_end))
+def _declared_word_evaluates(plain: str, integer_option: bool, integer: set, assoc: set) -> bool:
+    """Whether bash evaluates the argument word of ``declare``, ``local`` or ``typeset`` whose text without quotes is
+    *plain* as arithmetic, by a closed list: an option, a bare ``NAME``, and ``NAME=VALUE`` / ``NAME+=VALUE`` of a
+    name with no integer attribute are not; nor is ``NAME[…]`` of an associative array without one. Any other word
+    is, whole: a subscript, an integer's value, or a word an expansion builds (``declare "$x"`` assigns what
+    ``x`` holds)."""
+    if plain.startswith(("-", "+")) or _NAME_RE.fullmatch(plain):
+        return False
+    name = _ASSIGNMENT_RE.match(plain)
+    is_integer = integer_option or bool(name and name.group(1) in integer)
+    if _NAME_VALUE_RE.match(plain):
+        return is_integer
+    return not (name and name.group(2) and name.group(1) in assoc and not is_integer)
+
+
