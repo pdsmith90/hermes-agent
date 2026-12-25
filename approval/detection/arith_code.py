@@ -835,11 +835,14 @@ def _grep_operands(args: list[str]) -> list[str]:
 
 
 # tr's closed forms (CLMF3): it prints its input with characters deleted, squeezed or translated. Deleting and
-# squeezing add no character; a translation's SET2 must be literal text of plain characters, ranges and the case
-# classes (an octal escape such as `\044` makes a `$`).
+# squeezing add no character; a translation's SET2 must be literal text of closed tokens (fix round 2, CLFMF3): the
+# classes, the whole ranges `a-z`, `A-Z` and `0-9`, single plain characters, `\n`, `\t`, and `-` only first or last.
+# Any other range builds what lies between its ends (`' -/'` holds `$`, `(` and `)`; `A-z` the backtick), and an
+# octal escape such as `\044` makes a `$`; `[=c=]` and `[c*n]` are off the list too.
 _TR_FLAGS = frozenset("dscCt")
 _TR_LONG = frozenset({"--delete", "--squeeze-repeats", "--complement", "--truncate-set1"})
-_TR_PLAIN_SET_RE = re.compile(r"(?:\[:(?:upper|lower|digit|alpha|alnum|space|blank):\]|[A-Za-z0-9 _.,:+/=-]|\\[nt])*")
+_TR_SET2_TOKENS_RE = re.compile(
+    r"(?:\[:(?:upper|lower|digit|alpha|alnum|space|blank):\]|a-z|A-Z|0-9|[A-Za-z0-9 _.,:+/=]|\\[nt])*")
 
 
 def _tr_closed(args: list[str]) -> bool:
@@ -859,7 +862,10 @@ def _tr_closed(args: list[str]) -> bool:
     if len(sets) == 1 or "d" in options:
         return True  # deleting and squeezing add no character
     literal = _literal_text(sets[1])
-    return literal is not None and not _may_expand(sets[1]) and bool(_TR_PLAIN_SET_RE.fullmatch(literal))
+    if literal is None or _may_expand(sets[1]):
+        return False
+    inner = literal[literal.startswith("-"):len(literal) - (len(literal) > 1 and literal.endswith("-"))]
+    return bool(_TR_SET2_TOKENS_RE.fullmatch(inner))
 
 
 # jq's closed form (CLMF3): options that read no program or arguments from elsewhere, and a filter, one literal word,
