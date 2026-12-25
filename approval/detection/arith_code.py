@@ -1311,11 +1311,21 @@ def _associative(text: str, words_at: dict, declared: dict, options_at: dict) ->
             continue
         if any(not (u < start and not frames_at[u]) for u in unsets):
             continue
+        names = {name for name in names if _first_lowercase_mention(text, name, start)}
         if not frames and head in ("declare", "typeset"):
             globals_ += [(name, start) for name in names]
         elif frames and frames[-1][0] == "function" and head in _EVALUATING_DECLARATIONS:
             locals_ += [(name, start, frames[-1][1]) for name in names]
     return _Associative(globals_, locals_, bodies.values(), shadowed) if globals_ or locals_ else _NO_ASSOCIATIVE
+
+
+def _first_lowercase_mention(text: str, name: str, start: int) -> bool:
+    """Whether the declaration at *start* may make *name* associative (fix round 2, CLFMF5): bash refuses to convert
+    an indexed array (``m=(1)``, ``m[0]=1``, ``declare -a m``, ``read -a m``, ``mapfile m``) and keeps its own
+    arrays indexed (``PIPESTATUS``, ``BASH_ARGV``), so the declaration counts only as the first mention of the name
+    anywhere in the text, in any form, and only for a name holding a lowercase letter."""
+    return any(char.islower() for char in name) and not re.search(
+        rf"(?<!\w){re.escape(name)}(?!\w)", text[:start])
 
 
 def _line_words(text: str, words: list) -> list:

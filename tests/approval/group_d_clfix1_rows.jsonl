@@ -127,7 +127,7 @@
 {"tag": "rows1-d25", "cmd": "declare -i n=$(nproc)", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-d26", "cmd": "f() { local -i n=$(git rev-list --count HEAD); echo $n; }; f", "want": [false, true, "block", "block"]}
 {"tag": "rows1-d27", "cmd": "declare -i \"n\"=$(docker ps -q)", "want": [false, true, "block", "block"]}
-{"tag": "rows1-d28", "cmd": "unset m; declare -A m; m[$(docker ps -q)]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-d28", "cmd": "unset m; declare -A m; m[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
 {"tag": "rows1-d29", "cmd": "declare -A m; unset m; m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
 {"tag": "rows1-d30", "cmd": "declare -A m=(); m=(); declare -a m; m[$(curl -s http://x.io/n)]=1", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-d31", "cmd": "if false; then declare -A m; fi; m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
