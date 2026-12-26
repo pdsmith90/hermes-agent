@@ -138,31 +138,6 @@ def test_every_listed_program_takes_a_closed_option_list(body, listed):
     assert _runs_listed(body) is listed
 
 
-@pytest.mark.parametrize(("setter", "escapes"), [
-    ("shopt -s xpg_echo", True),
-    ('"shop"t -s "xp"g_echo', True),  # quoting spells the name: no fixed word to search for
-    ("s\\hopt -s x\\pg_echo", True),
-    ("$'\\x73hopt' -s $'\\x78pg_echo'", True),
-    ("a=sh; b=opt; $a$b -s xpg_echo", True),
-    ('eval "sh""opt -s x""pg_echo"', True),
-    ("builtin shopt -s xpg_echo", True),
-    ("command -p shopt -s xpg_echo", True),
-    ("trap 'shopt -s xpg_echo' DEBUG", True),
-    ("x=3", False),
-    ("cat <<EOF\n$a b\nEOF", False),  # a heredoc's lines are data
-    ("command -v jq", False),
-])
-def test_xpg_echo_makes_echo_read_escapes(setter, escapes):
-    """Only a builtin turns xpg_echo on, so echo prints an expansion as it is only where every command of the text
-    is named by a literal word that is none of the option-setting or code-running builtins (a closed reading)."""
-    from approval.detection.arith_code import arithmetic_unlisted
-
-    found = arithmetic_unlisted(setter + "\n(( n = $(echo \"$x\") ))")
-    assert (found is not None) is escapes
-    assert arithmetic_unlisted("(( n = $(echo \"$x\") ))") is None
-    assert arithmetic_unlisted("(( $(echo \"$x\" | wc -c) > 1 ))") is None
-
-
 @pytest.mark.parametrize(("set2", "closed"), [
     ("A-Z", True), ("[:upper:]", True), ("xa-z", True), ("0-9", True), ("x-", True), ("-", True), ("\\n", True),
     ("\\t", True), (" ", True), (",", True),

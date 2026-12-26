@@ -13,7 +13,6 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
-import bisect
 import functools
 import re
 import shlex
@@ -61,13 +60,6 @@ _SUBSTITUTION_OPEN_RE = re.compile(r"\$\(|`")
 _ARITHMETIC_OPEN_RE = re.compile(r"\$\((?:[ \t]*\n[ \t\n]*)?\(")
 _SPELLED_FETCH_RE = re.compile(r"curl|wget", re.IGNORECASE)
 _DECLARING_RE = re.compile(r"(?<![\w-])(?:declare|local|typeset)(?![\w-])")
-# bash's `xpg_echo` makes echo read backslash escapes without `-e` (fix round 2, CLFMF2). Only a builtin turns it on,
-# so echo prints its expansions as they are only where every command of the text is named by a literal word (no
-# quote, escape or expansion in it) and none of these, the builtins that set options or run text as shell code.
-_ESCAPE_SETTERS = frozenset(("shopt", "eval", "source", ".", "trap", "enable", "mapfile", "readarray", "bind",
-                             "complete", "compgen", "fc"))
-_NAME_PREFIXES = frozenset(("builtin", "command", "exec"))
-_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
 
 
 def may_run_in_arithmetic(text: str) -> bool:
@@ -89,8 +81,7 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
     no command-start marker is written into *text* (by default, whether it is a :func:`variant_case.starts_unmarked`
     variant)."""
     bodies, unmarked = None, is_unmarked(text) if unmarked is None else unmarked
-    spans, escapes = _merged(_spans(text)), None
-    for opened, closed in spans:
+    for opened, closed in _merged(_spans(text)):
         piece = unquoted(text[opened:closed])
         if "$(" not in piece and "`" not in piece:
             continue
@@ -99,38 +90,9 @@ def arithmetic_unlisted(text: str, unmarked: bool | None = None) -> tuple[int, b
             if any(start <= opened and closed <= end for start, end in bodies):
                 continue
         evaluated = _evaluated(text[opened:closed])
-        if escapes is None:
-            escapes = "echo" in text and _may_set_echo_escapes(text, spans)
-        if (found := _first_unlisted(evaluated, unmarked, escapes)) is not None:
+        if (found := _first_unlisted(evaluated, unmarked)) is not None:
             return opened, bool(_SPELLED_FETCH_RE.search(unquoted(evaluated[found[0]:found[1]])))
     return None
-
-
-def _may_set_echo_escapes(text: str, spans: list[tuple[int, int]]) -> bool:
-    """Whether a command of *text* may turn ``xpg_echo`` on: one whose name (after assignments, and after
-    ``builtin``, ``command`` or ``exec`` and their options) holds a quote, an escape or an expansion, or is one of
-    :data:`_ESCAPE_SETTERS`. Words in the arithmetic *spans* are no commands (what runs there runs in a substitution's
-    subshell, and :func:`_runs_listed` reads it), nor are the lines of a heredoc a program reads as data."""
-    from approval.detection.patterns import _iter_shell_command_starts
-
-    opens = [opened for opened, _ in spans]
-    data = _nonrunner_bodies(text) if "<<" in text else []
-    for start in _iter_shell_command_starts(text):
-        if (k := bisect.bisect_right(opens, start) - 1) >= 0 and start < spans[k][1]:
-            continue
-        if any(begin <= start < end for begin, end in data):
-            continue
-        words = _simple_command(text, start)[0]
-        while words and _ASSIGNMENT_WORD_RE.match(words[0]):
-            words = words[1:]
-        while words and words[0].removeprefix("\\") in _NAME_PREFIXES:
-            words = words[1:]
-            while words and words[0].startswith("-"):
-                words = words[2:] if words[0] == "-a" else words[1:]
-        if words and (re.search(r"[$`'\"]", words[0]) or "\\" in words[0][1:]
-                      or words[0].removeprefix("\\").rsplit("/", 1)[-1] in _ESCAPE_SETTERS):
-            return True
-    return False
 
 
 def _merged(spans) -> list[tuple[int, int]]:
@@ -271,11 +233,10 @@ def _evaluated(span: str) -> str:
     return "".join(out)
 
 
-def _first_unlisted(text: str, unmarked: bool, echo_escapes: bool = False) -> tuple[int, int] | None:
+def _first_unlisted(text: str, unmarked: bool) -> tuple[int, int] | None:
     """``(start, end)`` in *text* (evaluated arithmetic) of the first ``$(…)`` or backtick whose body runs anything
     but a listed program. Quotes and backslashes hide none here: the evaluator expands a subscript's text again, so a
-    ``$(`` inside quotes counts (fail closed). An unclosed one counts. *unmarked*: no command-start marker is in it.
-    *echo_escapes*: as for :func:`_runs_listed`."""
+    ``$(`` inside quotes counts (fail closed). An unclosed one counts. *unmarked*: no command-start marker is in it."""
     pos = 0
     while match := _SUBSTITUTION_OPEN_RE.search(text, pos):
         start = match.start()
@@ -284,7 +245,7 @@ def _first_unlisted(text: str, unmarked: bool, echo_escapes: bool = False) -> tu
             continue
         tick = text[start] == "`"
         end = _scan_backtick_end(text, start) if tick else substitution_end(text, start)
-        if end is None or not _runs_listed(text[start + (1 if tick else 2):end - 1], echo_escapes):
+        if end is None or not _runs_listed(text[start + (1 if tick else 2):end - 1]):
             return start, len(text) if end is None else end
         pos = end
     return None
@@ -483,59 +444,87 @@ def _brace_end(text: str, pos: int) -> int | None:
     return None
 
 
-def _runs_listed(body: str, echo_escapes: bool = False) -> bool:
+def _runs_listed(body: str) -> bool:
     """Whether every command of the substitution body *body* (each pipeline and list element, the substitutions
     nested in it, a subshell's or a group's commands) is a listed program named by a plain word: a bare name, or
-    ``/bin/`` or ``/usr/bin/`` and a name, after one backslash that only turns an alias off (``\\wc``). A command of
-    redirections only (``< FILE``) reads a file. *echo_escapes*: echo may read backslash escapes without ``-e``
-    (the text may set ``xpg_echo``)."""
+    ``/bin/`` or ``/usr/bin/`` and a name, after one backslash that only turns an alias off (``\\wc``). Every other
+    word of it, each argument and each redirection's target, is a literal word (:func:`_literal_text`; the redesign
+    of item 118): a word of the shell's own text, which no expansion, quoting form or shell option turns into other
+    text, so that a listed program's closed reading reads what it gets. The one exception is the file an input
+    redirection reads (:func:`_redirection_closed`). A command of redirections only (``< FILE``) runs no program:
+    it reads a file, and its targets are no program's words."""
     from approval.detection.patterns import _iter_shell_command_starts
 
     for start in _iter_shell_command_starts(body):
-        words, here_strings = _simple_command(body, start)
+        words, redirections = _simple_command(body, start)
         if not words:
             continue
         name = words[0].removeprefix("\\")
         if not _PLAIN_NAME_RE.fullmatch(name) or name.rsplit("/", 1)[-1] not in ARITHMETIC_PROGRAMS:
             return False
-        if not _arguments_print_no_code(name.rsplit("/", 1)[-1], words[1:], here_strings, echo_escapes):
+        if any(_literal_text(word) is None for word in words[1:]) or not all(
+                _redirection_closed(operator, target) for operator, target in redirections):
+            return False
+        here_strings = [target for operator, target in redirections if operator == "<<<"]
+        if not _arguments_print_no_code(name.rsplit("/", 1)[-1], words[1:], here_strings):
             return False
     return True
 
 
-def _simple_command(text: str, pos: int) -> tuple[list[str], list[str]]:
-    """The words of the simple command at *pos*, redirections and their targets left out, up to its end, and the
-    words its here-strings (``<<< WORD``) give as input."""
+def _simple_command(text: str, pos: int) -> tuple[list[str], list[tuple[str, str]]]:
+    """The words of the simple command at *pos*, redirections left out, up to its end, and its redirections as
+    ``(operator, target)``, the operator as written with its descriptor (``<<<`` for a here-string). A word of line
+    continuations only (``\\`` and a newline) is no word: bash takes them out before it reads words, so the reader
+    does too, lest such a word stand where printf's format does."""
     from approval.detection.patterns import _SHELL_REDIRECTION_RE, _read_shell_word, _skip_shell_whitespace
 
-    words, here_strings = [], []
+    def next_word(pos):
+        while (read := _read_shell_word(text, pos))[0] < read[1] and not read[2].replace("\\\n", ""):
+            pos = read[1]
+        return read
+
+    words, redirections = [], []
     while pos < len(text):
         if redirect := _SHELL_REDIRECTION_RE.match(text, _skip_shell_whitespace(text, pos)):
             here = text.startswith("<<<", redirect.start())
-            _, pos, target = _read_shell_word(text, redirect.end() + here)
-            here_strings += [target] if here else []
+            _, pos, target = next_word(redirect.end() + here)
+            redirections.append((redirect.group() + "<" * here, target))
             continue
         word_start, word_end, word = _read_shell_word(text, pos)
         if word_start == word_end:
             break
-        words.append(word)
+        words += [word] if word.replace("\\\n", "") else []
         pos = word_end
-    return words, here_strings
+    return words, redirections
+
+
+# The file an input redirection reads may also be named by one quoted expansion of a name (`< "$f"`): a file name
+# there is no option, and what a file holds is out of this reading's scope (CLN14).
+_INPUT_EXPANSION_RE = re.compile(r'"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"')
+
+
+def _redirection_closed(operator: str, target: str) -> bool:
+    """Whether a redirection of a command in arithmetic is of the closed forms: a literal target, or for ``<``
+    (``0<``) one of :data:`_INPUT_EXPANSION_RE`. A heredoc (``<<``, ``<<-``) is off the list: its body is text the
+    reading would have to read line by line (fail closed)."""
+    if operator.endswith("<<") and not operator.endswith("<<<"):
+        return False
+    return _literal_text(target) is not None or (operator in ("<", "0<") and bool(_INPUT_EXPANSION_RE.fullmatch(target)))
 
 
 # What a listed program prints from its own words (fix round 1, CLMF3): the text is evaluated again, and a `$(` or a
-# backtick in it runs. Every argument and here-string word is read for its literal text (quotes removed, each
-# expansion left out: what it expands to is no text of this command), which may hold only printable ASCII, and no
-# `$`, no backtick and no backslash but `\n` and `\t` (printf's, echo -e's and date's escapes would build any
-# character). No word of the command may hold a character above 0x7E (fix round 2, CLFMF2: `cat -v` prints the byte
-# 0xA4 as `M-$`). Each program takes a closed option list (:data:`_GRAMMARS`). grep's pattern prints nothing of
-# itself; tr and jq build their output from their sets and filter, so they take closed forms only.
+# backtick in it runs. Every word is a literal word (:func:`_literal_text`), and each argument and here-string word a
+# program prints may hold only printable ASCII, and no `$`, no backtick and no backslash but `\n` and `\t` (printf's,
+# echo -e's and date's escapes would build any character; with only those two, neither `-e`, `xpg_echo` nor
+# POSIXLY_CORRECT changes what echo prints). No word of the command may hold a character above 0x7E (fix round 2,
+# CLFMF2: `cat -v` prints the byte 0xA4 as `M-$`; a literal word holds none). Each program takes a closed option list
+# (:data:`_GRAMMARS`). grep's pattern prints nothing of itself; tr and jq build their output from their sets and
+# filter, so they take closed forms only.
 _CODE_IN_LITERAL_RE = re.compile(r"[$`]|\\(?![nt])|[^\x20-\x7e]")
 _HIGH_CHARACTER_RE = re.compile(r"[^\x00-\x7e]")
-_SIMPLE_EXPANSION_RE = re.compile(r"\$(?:[A-Za-z_]\w*|[0-9#?$!@*-])")
 
 
-def _arguments_print_no_code(program: str, args: list[str], here_strings: list[str], echo_escapes: bool) -> bool:
+def _arguments_print_no_code(program: str, args: list[str], here_strings: list[str]) -> bool:
     if any(_HIGH_CHARACTER_RE.search(word) for word in [*args, *here_strings]):
         return False
     if program == "tr":
@@ -544,44 +533,31 @@ def _arguments_print_no_code(program: str, args: list[str], here_strings: list[s
         return _jq_closed(args) and all(_literal_prints_no_code(word) for word in here_strings)
     if program == "printf" and not _printf_closed(args):
         return False
-    if program == "echo" and not _echo_closed(args, echo_escapes):
-        return False
     if program in _GRAMMARS and not _options_closed(program, args):
         return False
     printed = _grep_operands(args) if program == "grep" else args
     return all(_literal_prints_no_code(word) for word in [*printed, *here_strings])
 
 
-_PRINTF_DIRECTIVE_RE = re.compile(r"%(?:%|[-+ #0'*\d.]*(?:\([^)]*\))?([A-Za-z]))")
-_ECHO_OPTION_RE = re.compile(r"-[neE]+")
+# printf's directives (redesign, item 118): `%[flags][width][.precision][hjlLtz]*CONV`, with CONV a conversion that
+# prints a number, a character or an argument's text (`%b` reads escapes in a literal argument, whose printed text
+# holds none but `\n` and `\t`). Any other `%` blocks: `%q` and `%Q` quote with `$'…'`, `%n` assigns, `%(…)T`.
+_PRINTF_DIRECTIVE_RE = re.compile(r"%[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?[hjlLtz]*[diouxXeEfFgGaAcsb%]")
 
 
 def _printf_closed(args: list[str]) -> bool:
-    """Whether printf's words *args* print only their text and what their expansions hold: the format, first, is no
-    option (``-v`` assigns, and a subscript in the name runs a command) and builds nothing (``{%b,%s}``); ``%q`` and
-    ``%Q`` quote with ``$'…'``, and ``%b`` reads backslash escapes in an expansion's value (fix round 2, CLFMF2)."""
+    """Whether printf's words *args* print only their text: the format, first, is no option (``-v`` assigns, and a
+    subscript in the name runs a command), and each ``%`` in it starts a directive of :data:`_PRINTF_DIRECTIVE_RE`."""
     if not args:
         return True
-    if unquoted(args[0]).startswith("-") or "$" in args[0] or "`" in args[0] or _may_expand(args[0]):
+    if (form := _literal_text(args[0])) is None or form.startswith("-"):
         return False
-    directives = {match.group(1) for match in _PRINTF_DIRECTIVE_RE.finditer(unquoted(args[0]))}
-    return not directives & {"q", "Q"} and not ("b" in directives and any(_may_expand(word) for word in args[1:]))
-
-
-def _echo_closed(args: list[str], escapes: bool) -> bool:
-    """Whether echo's words *args* print only their text and what their expansions hold (fix round 2, CLFMF2): bash's
-    echo reads backslash escapes after ``-e`` (or with ``xpg_echo``, *escapes*) and not after ``-E``, and an escape
-    in an expansion's value builds any character. A word that may expand where an option may stand may be ``-e``
-    (an unquoted one may split into ``-e`` and more words), unless it is the last word and stays one."""
-    k = 0
-    while k < len(args) and not _may_expand(args[k]) and _ECHO_OPTION_RE.fullmatch(unquoted(args[k])):
-        for letter in unquoted(args[k])[1:]:
-            escapes = {"e": True, "E": False}.get(letter, escapes)
-        k += 1
-    rest = args[k:]
-    if rest and _may_expand(rest[0]) and not (len(rest) == 1 and _one_word(rest[0])):
-        escapes = True
-    return not (escapes and any(_may_expand(word) for word in rest))
+    pos = 0
+    while (pos := form.find("%", pos)) >= 0:
+        if (directive := _PRINTF_DIRECTIVE_RE.match(form, pos)) is None:
+            return False
+        pos = directive.end()
+    return True
 
 
 def _literal_prints_no_code(word: str) -> bool:
@@ -589,48 +565,27 @@ def _literal_prints_no_code(word: str) -> bool:
     return literal is not None and not _CODE_IN_LITERAL_RE.search(literal)
 
 
+# A literal word (redesign, item 118) is made only of these segments: unquoted characters from
+# `[A-Za-z0-9_.,:=+/%@-]`; single-quoted printable ASCII (0x20-0x7E); double-quoted printable ASCII but `$` and the
+# backtick, with a backslash only in `\n` or `\t` (bash keeps both characters); and a backslash-newline outside single
+# quotes, a line continuation bash takes out before it reads words. Any other character makes the word non-literal,
+# a closed list: `$` or a backtick outside single quotes, an unquoted `{`, `}`, `~`, `*`, `?`, `[`, `]`, `!`, `^`,
+# `#` or backslash, `$'…'` and `$"…"`, any byte outside 0x20-0x7E, and every form nobody has named yet.
+_LITERAL_SEGMENT_RE = re.compile(
+    r"([A-Za-z0-9_.,:=+/%@-]+)|\\\n()|'([\x20-\x26\x28-\x7e]*)'"
+    r'|"((?:[\x20\x21\x23\x25-\x5b\x5d-\x5f\x61-\x7e]|\\[nt]|\\\n)*)"')
+
+
 def _literal_text(word: str) -> str | None:
-    """The characters of *word* that are its own text after quote removal, each ``$NAME``, ``${…}``, ``$(…)`` and
-    backtick left out; None for a ``$'…'``, ``$"…"`` or ``$[…]`` (their text is built) or an expansion with no end."""
-    out, k, quote = [], 0, None
-    while k < len(word):
-        char = word[k]
-        if quote == "'":
-            quote = None if char == "'" else quote
-            out += [] if char == "'" else [char]
-            k += 1
-        elif char == "\\":
-            escaped = word[k + 1:k + 2]
-            out += ["\\"] if quote == '"' and escaped not in '$`"\\\n' else []
-            out.append("" if escaped == "\n" else escaped)  # a line continuation
-            k += 2
-        elif char == "'" and quote is None:
-            quote, k = "'", k + 1
-        elif char == '"':
-            quote, k = None if quote == '"' else '"', k + 1
-        elif char == "`" or char == "$":
-            if (k := _expansion_end(word, k)) is None:
-                return None
-        else:
-            out.append(char)
-            k += 1
+    """The text of *word* after quote removal (line continuations taken out) when it is a literal word
+    (:data:`_LITERAL_SEGMENT_RE`); None for any other word."""
+    out, pos = [], 0
+    while pos < len(word):
+        if (segment := _LITERAL_SEGMENT_RE.match(word, pos)) is None:
+            return None
+        out.append(segment.group(segment.lastindex).replace("\\\n", ""))
+        pos = segment.end()
     return "".join(out)
-
-
-def _expansion_end(word: str, k: int) -> int | None:
-    """The offset after the expansion at *k* of *word* (a ``$`` or backtick), *k* + 1 past a ``$`` that opens none
-    (a literal ``$``, which the caller then reads: it returns that offset only for expansions)."""
-    if word.startswith(("$'", '$"', "$["), k):
-        return None
-    if word[k] == "`":
-        return _scan_backtick_end(word, k)
-    if word.startswith("$(", k):
-        return substitution_end(word, k)
-    if word.startswith("${", k):
-        return _brace_end(word, k + 2)
-    if match := _SIMPLE_EXPANSION_RE.match(word, k):
-        return match.end()
-    return None  # a lone `$` is literal text: it may open a substitution once printed
 
 
 class _Grammar(NamedTuple):
@@ -638,10 +593,8 @@ class _Grammar(NamedTuple):
     value is the rest of the word or the next word; *longs* / *long_valued*: the same for long options (the value
     after ``=`` or the next word); *optional*: ``(name, pattern)`` of options whose value is optional, given bare or
     attached (``--name=VALUE``, ``-IVALUE``) and never the next word, the value (empty when bare) matching the
-    pattern; *numeric*: what ``-NUM`` is (``"option"``, a count; ``"operand"``, a negative number); *expand*: whether
-    an expansion may stand where an option may (``"yes"``: no option off the list turns data into other text;
-    ``"alone"``: only as the one operand and one word, for a program that prints nothing without an operand;
-    ``"no"``); *permute*: options may follow operands (GNU getopt), else the first operand ends them."""
+    pattern; *numeric*: what ``-NUM`` is (``"option"``, a count; ``"operand"``, a negative number); *permute*:
+    options may follow operands (GNU getopt), else the first operand ends them."""
 
     flags: str = ""
     valued: str = ""
@@ -649,7 +602,6 @@ class _Grammar(NamedTuple):
     long_valued: frozenset = frozenset()
     optional: tuple = ()
     numeric: str = ""
-    expand: str = "yes"
     permute: bool = True
 
 
@@ -673,7 +625,7 @@ _GRAMMARS = {
         "--human-numeric-sort", "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--random-sort", "--reverse",
         "--version-sort", "--merge", "--stable", "--unique", "--zero-terminated"}), _F({
             "--key", "--field-separator", "--buffer-size", "--temporary-directory", "--output", "--parallel",
-            "--sort"}), (("--check", "|diagnose-first|quiet|silent"),), expand="no"),
+            "--sort"}), (("--check", "|diagnose-first|quiet|silent"),)),
     "grep": _Grammar("civwxEFGPqsnohHlLrRzaIUbTZ", "efmABCdD", _F({
         "--count", "--ignore-case", "--no-ignore-case", "--invert-match", "--word-regexp", "--line-regexp",
         "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--quiet", "--silent",
@@ -682,15 +634,15 @@ _GRAMMARS = {
         "--text", "--byte-offset", "--initial-tab", "--null", "--line-buffered"}), _F({
             "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--directories", "--devices",
             "--include", "--exclude", "--exclude-dir", "--binary-files"}),
-        (("--color", _COLOR_VALUES), ("--colour", _COLOR_VALUES), ("--context", r"\d*")), expand="no"),
+        (("--color", _COLOR_VALUES), ("--colour", _COLOR_VALUES), ("--context", r"\d*"))),
     "nproc": _Grammar(longs=_F({"--all"}), long_valued=_F({"--ignore"})),
-    "getconf": _Grammar(expand="no"),
+    "getconf": _Grammar(),
     "id": _Grammar("ugGrz", longs=_F({"--user", "--group", "--groups", "--real", "--zero"})),
-    "tput": _Grammar(valued="T", expand="no"),
+    "tput": _Grammar(valued="T"),
     "date": _Grammar("uR", "dfr", _F({"--utc", "--universal", "--rfc-email"}),
                      _F({"--date", "--file", "--reference", "--rfc-3339"}),
-                     (("I", _ISO_VALUES), ("--iso-8601", _ISO_VALUES)), expand="no"),
-    "stat": _Grammar("L", "c", _F({"--dereference"}), _F({"--format", "--printf"}), expand="alone"),
+                     (("I", _ISO_VALUES), ("--iso-8601", _ISO_VALUES))),
+    "stat": _Grammar("L", "c", _F({"--dereference"}), _F({"--format", "--printf"})),
     "du": _Grammar("sbkmaxLlPDHS", "dt", _F({
         "--summarize", "--bytes", "--all", "--one-file-system", "--dereference", "--count-links", "--apparent-size",
         "--separate-dirs", "--no-dereference", "--dereference-args"}), _F({"--max-depth", "--threshold", "--exclude"})),
@@ -703,7 +655,7 @@ _GRAMMARS = {
     "basename": _Grammar("az", "s", _F({"--multiple", "--zero"}), _F({"--suffix"}), permute=False),
     "dirname": _Grammar("z", longs=_F({"--zero"})),
     "wc": _Grammar("lwcmL", longs=_F({"--lines", "--words", "--bytes", "--chars", "--max-line-length"})),
-    "cat": _Grammar("usnb", longs=_F({"--squeeze-blank", "--number", "--number-nonblank"}), expand="no"),
+    "cat": _Grammar("usnb", longs=_F({"--squeeze-blank", "--number", "--number-nonblank"})),
     "head": _HEAD_GRAMMAR,
     "tail": _HEAD_GRAMMAR,
     "cut": _Grammar("nszw", "bcdfFO", _F({"--complement", "--only-delimited", "--zero-terminated", "--no-partial"}),
@@ -725,25 +677,19 @@ _ID_PICKS = frozenset({"u", "g", "G", "--user", "--group", "--groups"})
 
 def _options_closed(program: str, args: list[str]) -> bool:
     """Whether every option of *program*'s argument words *args* is on its closed list (:data:`_GRAMMARS`), and the
-    program's own conditions hold. A word that may expand (a ``$``, a backtick or a brace expansion) where an option
-    may stand may build one (``$o``, ``{--compress-program=sh,-u}``): it blocks as the grammar's *expand* says.
-    Words after ``--`` are operands."""
+    program's own conditions hold. Its words are literal words (:func:`_runs_listed`). Words after ``--`` are
+    operands."""
     grammar = _GRAMMARS[program]
-    optional, operands, expanding, seen, values, k = dict(grammar.optional), [], [], set(), [], 0
+    optional, operands, seen, values, k = dict(grammar.optional), [], set(), [], 0
     while k < len(args):
         word, plain = args[k], unquoted(args[k])
         if operands and not grammar.permute:
             operands += args[k:]
             break
-        if plain == "--" and not _may_expand(word):
+        if plain == "--":
             operands += args[k + 1:]
             break
-        if _may_expand(word):
-            if grammar.expand == "no":
-                return False
-            expanding.append(word)
-            operands.append(word)
-        elif not plain.startswith("-") or plain == "-" or (
+        if not plain.startswith("-") or plain == "-" or (
                 grammar.numeric == "operand" and _NEGATIVE_NUMBER_RE.fullmatch(plain)):
             operands.append(word)
         elif grammar.numeric == "option" and _COUNT_RE.fullmatch(plain):
@@ -774,72 +720,25 @@ def _options_closed(program: str, args: list[str]) -> bool:
                 if letter not in grammar.flags:
                     return False
         k += 1
-    if expanding and grammar.expand == "alone" and not (operands == expanding == expanding[:1]
-                                                        and _one_word(expanding[0])):
-        return False  # as an option, the one word leaves the program no operand: it prints nothing
     return _operands_closed(program, operands, seen, values)
 
 
 def _operands_closed(program: str, operands: list[str], seen: set, values: list) -> bool:
     """The conditions of *program* beyond its option list: id prints numbers only with -u, -g or -G; stat prints
-    only by a format of the closed directives, not built by an expansion; tput prints only the numbers its closed
+    only by a format of the closed directives (read, as the options are, without quotes and backslashes: the printed
+    text of the word holding it allows no backslash but ``\\n`` and ``\\t``); tput prints only the numbers its closed
     capabilities name, or ``init`` / ``reset`` for ``$TERM``; df prints numbers only with ``--output``'s fields."""
     if program == "id":
         return bool(seen & _ID_PICKS)
     if program == "stat":
         formats = [value for option, value in values if option in ("c", "--format", "--printf")]
-        return bool(formats) and all(not _may_expand(value) and (literal := _literal_text(value)) is not None
-                                     and _STAT_FORMAT_RE.fullmatch(literal) for value in formats)
+        return bool(formats) and all(_STAT_FORMAT_RE.fullmatch(unquoted(value)) for value in formats)
     if program == "tput":
         caps = _TPUT_NUMBERS | (set() if "T" in seen else {"init", "reset"})
         return bool(operands) and all(unquoted(word) in caps for word in operands)
     if program == "df":
         return "--output" in seen
     return True
-
-
-def _one_word(word: str) -> bool:
-    """Whether *word* stays one word whatever its expansions hold: each ``$`` and backtick inside double quotes, no
-    unquoted brace or glob character, and no ``"$@"``, ``"${name[@]}"`` or ``"${!prefix@}"``."""
-    quote, k = None, 0
-    while k < len(word):
-        char = word[k]
-        if quote == "'":
-            quote = None if char == "'" else quote
-        elif char == "\\":
-            k += 1
-        elif char == "'" and quote is None:
-            quote = "'"
-        elif char == '"':
-            quote = None if quote == '"' else '"'
-        elif (quote is None and char in "$`{*?[") or (char == "$" and word.startswith(("$@", "${@", "${!"), k)):
-            return False
-        elif char in "$`" and (end := _expansion_end(word, k)) is not None:
-            k = end  # a substitution's own quotes are its body's
-            continue
-        k += 1
-    return "[@]" not in word
-
-
-def _may_expand(word: str) -> bool:
-    """Whether *word* holds a ``$`` or backtick outside single quotes, or an unquoted ``{`` of a brace expansion."""
-    quote, k = None, 0
-    while k < len(word):
-        char = word[k]
-        if quote == "'":
-            quote = None if char == "'" else quote
-        elif char == "\\":
-            k += 1
-        elif char in "$`":
-            return True
-        elif char == "'" and quote is None:
-            quote = "'"
-        elif char == '"':
-            quote = None if quote == '"' else '"'
-        elif char == "{" and quote is None and ("," in word[k:] or ".." in word[k:]):
-            return True
-        k += 1
-    return False
 
 
 def _grep_operands(args: list[str]) -> list[str]:
@@ -901,8 +800,7 @@ def _tr_closed(args: list[str]) -> bool:
         return False
     if len(sets) == 1 or "d" in options:
         return True  # deleting and squeezing add no character
-    literal = _literal_text(sets[1])
-    if literal is None or _may_expand(sets[1]):
+    if (literal := _literal_text(sets[1])) is None:
         return False
     inner = literal[literal.startswith("-"):len(literal) - (len(literal) > 1 and literal.endswith("-"))]
     return bool(_TR_SET2_TOKENS_RE.fullmatch(inner))
@@ -939,7 +837,7 @@ def _jq_closed(args: list[str]) -> bool:
     filters = []
     for word in args:
         plain = unquoted(word)
-        if _may_expand(word) or plain == "--":
+        if plain == "--":
             return False
         if not plain.startswith("-") or plain == "-":
             filters.append(word)

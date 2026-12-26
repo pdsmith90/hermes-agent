@@ -107,6 +107,12 @@ def test_a_literal_word_is_made_of_closed_segments(word, text):
     ("wc -l <<< 'x'", True),
     ("cat <<'EOF'\n5\nEOF\n", False),
     ('< "$f"', True),  # a command of redirections only runs no program
+    # A word of line continuations only is no word, so it cannot stand where printf's format does.
+    ("printf \\\n '%q' x", False),
+    ("printf \\\n -v x 1", False),
+    ("wc -l \\\n < f", True),
+    ('wc -l < \\\n "$f"', True),
+    ("\\\n wc -l f", True),
 ])
 def test_every_word_of_a_listed_command_is_a_literal_word(body, listed):
     from approval.detection.arith_code import _runs_listed
