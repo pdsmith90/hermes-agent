@@ -452,11 +452,17 @@ def _runs_listed(body: str) -> bool:
     of item 118): a word of the shell's own text, which no expansion, quoting form or shell option turns into other
     text, so that a listed program's closed reading reads what it gets. The one exception is the file an input
     redirection reads (:func:`_redirection_closed`). A command of redirections only (``< FILE``) runs no program:
-    it reads a file, and its targets are no program's words."""
+    it reads a file, and its targets are no program's words. Each command is read to its end (:func:`_simple_command`,
+    LWMF1), and the redirections a subshell takes after its ``)`` are read as its commands' are."""
     from approval.detection.patterns import _iter_shell_command_starts
 
     for start in _iter_shell_command_starts(body):
-        words, redirections = _simple_command(body, start)
+        if (read := _simple_command(body, start)) is None:
+            return False
+        words, redirections, closing = read
+        if not all(_redirection_closed(operator, target) and (operator != "<<<" or _literal_prints_no_code(target))
+                   for operator, target in closing):
+            return False
         if not words:
             continue
         name = words[0].removeprefix("\\")
@@ -471,11 +477,24 @@ def _runs_listed(body: str) -> bool:
     return True
 
 
-def _simple_command(text: str, pos: int) -> tuple[list[str], list[tuple[str, str]]]:
-    """The words of the simple command at *pos*, redirections left out, up to its end, and its redirections as
-    ``(operator, target)``, the operator as written with its descriptor (``<<<`` for a here-string). A word of line
-    continuations only (``\\`` and a newline) is no word: bash takes them out before it reads words, so the reader
-    does too, lest such a word stand where printf's format does."""
+_AND_REDIRECTION_RE = re.compile(r"&>>?")  # `&>` and `&>>` redirect stdout and stderr: a redirection, no separator
+
+
+def _simple_command(text: str, pos: int) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]] | None:
+    """The words of the simple command at *pos*, redirections left out, up to its end, its redirections as
+    ``(operator, target)``, the operator as written with its descriptor (``<<<`` for a here-string), and the
+    redirections of each subshell whose ``)`` ends it. A word of line continuations only (``\\`` and a newline) is no
+    word: bash takes them out before it reads words, so the reader does too, lest such a word stand where printf's
+    format does.
+
+    The command ends at the end of *text*, at a separator ``;``, ``&`` or ``|`` (the next command starts after it), at
+    the ``(`` of a subshell at its start or after a line break, or at the ``)`` that closes a subshell: what follows
+    that ``)`` on its line is the subshell's redirections, read up to the next such end (a ``(`` there opens the next
+    subshell: a detection variant may join the line break before it into a space). Anywhere else the reader stops
+    where the command does not end, and the result is None (LWMF1, fail closed): at a ``(`` after a word or
+    redirection (a process substitution ``<(…)`` or ``>(…)``, extglob, ``name()``), at a redirection whose target is
+    empty (``< <(…)``), at a word after a subshell's ``)``. Each ``(`` starts a command of its own
+    (:func:`patterns._iter_shell_command_starts`), so the text after it is read there."""
     from approval.detection.patterns import _SHELL_REDIRECTION_RE, _read_shell_word, _skip_shell_whitespace
 
     def next_word(pos):
@@ -483,19 +502,38 @@ def _simple_command(text: str, pos: int) -> tuple[list[str], list[tuple[str, str
             pos = read[1]
         return read
 
-    words, redirections = [], []
-    while pos < len(text):
-        if redirect := _SHELL_REDIRECTION_RE.match(text, _skip_shell_whitespace(text, pos)):
+    words, redirections, closing = [], [], []
+    fresh, after = True, False  # nothing read since the start or a newline; past a subshell's `)`
+    while True:
+        skipped = _skip_shell_whitespace(text, pos)
+        if "\n" in text[pos:skipped]:
+            if after:
+                return words, redirections, closing
+            fresh = True
+        pos = skipped
+        if redirect := _SHELL_REDIRECTION_RE.match(text, pos) or _AND_REDIRECTION_RE.match(text, pos):
             here = text.startswith("<<<", redirect.start())
-            _, pos, target = next_word(redirect.end() + here)
-            redirections.append((redirect.group() + "<" * here, target))
+            target_start, pos, target = next_word(redirect.end() + here)
+            if target_start == pos:
+                return None
+            (closing if after else redirections).append((redirect.group() + "<" * here, target))
+            fresh = False
             continue
         word_start, word_end, word = _read_shell_word(text, pos)
-        if word_start == word_end:
-            break
-        words += [word] if word.replace("\\\n", "") else []
-        pos = word_end
-    return words, redirections
+        if word_start < word_end:
+            if word.replace("\\\n", ""):
+                if after:
+                    return None
+                words.append(word)
+                fresh = False
+            pos = word_end
+            continue
+        if pos == len(text) or text[pos] in ";&|":
+            return words, redirections, closing
+        if text[pos] == ")":
+            pos, after = pos + 1, True
+            continue
+        return (words, redirections, closing) if text[pos] == "(" and (fresh or after) else None
 
 
 # The file an input redirection reads may also be named by one quoted expansion of a name (`< "$f"`): a file name
