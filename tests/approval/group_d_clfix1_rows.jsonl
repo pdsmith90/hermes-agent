@@ -146,8 +146,8 @@
 {"tag": "rows1-l7", "cmd": "(( n = $(grep --config=evil.cfg -c x f) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-l8", "cmd": "(( n = $(printf -v x 1) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-l10", "cmd": "(( n = $(tput init) ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-l11", "cmd": "(( n = $(sort -o ~/.bashrc evil.txt) ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-l12", "cmd": "(( n = $(uniq evil.txt ~/.bashrc) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-l11", "cmd": "(( n = $(sort -o ~/.bashrc evil.txt) ))", "want": [false, true, "block", "block"]}
+{"tag": "rows1-l12", "cmd": "(( n = $(uniq evil.txt ~/.bashrc) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-l13", "cmd": "(( n = $(/usr/bin/env curl) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-l14", "cmd": "(( n = $(/usr/local/bin/wc -l < f) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-l15", "cmd": "(( n = $(\\wc -l < f) ))", "want": [false, false, "allow", "allow"]}
@@ -184,15 +184,15 @@
 {"tag": "rows1-k14", "cmd": "[[ $(wc -l < f) -gt 100 ]]", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k15", "cmd": "(( $(grep -c '^$' f) > 0 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k19", "cmd": "[[ $(date +%H) -lt 12 ]]", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-k20", "cmd": "(( $(echo \"$x\" | wc -c) > 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-k20", "cmd": "(( $(echo \"$x\" | wc -c) > 1 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-k21", "cmd": "(( $(cat <<EOF\n5\nEOF\n) > 3 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-k22", "cmd": "(( n = $(wc -l < \"$f\") ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-k23", "cmd": "(( $(date +%s) - $(stat -c %Y \"$f\") > 86400 ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-k24", "cmd": "(( $(ls \"$dir\" | wc -l) == 0 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-k23", "cmd": "(( $(date +%s) - $(stat -c %Y \"$f\") > 86400 ))", "want": [false, true, "block", "block"]}
+{"tag": "rows1-k24", "cmd": "(( $(ls \"$dir\" | wc -l) == 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-k25", "cmd": "(( $(sort -u f | wc -l) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k26", "cmd": "(( $(tail -n1 f | cut -d, -f3) > 0 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k27", "cmd": "(( $(grep -E 'a|b' f | wc -l) > 0 ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-k28", "cmd": "(( $(printf '%s\\n' \"${arr[@]}\" | sort -u | wc -l) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-k28", "cmd": "(( $(printf '%s\\n' \"${arr[@]}\" | sort -u | wc -l) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-k29", "cmd": "(( $(nproc) > 4 )) && make -j$(nproc)", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k30", "cmd": "(( $(getconf _NPROCESSORS_ONLN) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k32", "cmd": "(( x = $(wc -l < f) - $(wc -l < g) ))", "want": [false, false, "allow", "allow"]}
@@ -201,7 +201,7 @@
 {"tag": "rows1-k36", "cmd": "(( $(cat /sys/class/thermal/thermal_zone0/temp) > 80000 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k40", "cmd": "(( $(grep -c '[0-9]' f) > 0 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k41", "cmd": "(( $(head -1 f | tr -d '\\r') > 0 ))", "want": [false, false, "allow", "allow"]}
-{"tag": "rows1-k42", "cmd": "(( $(printf '%s' \"$x\" | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-k42", "cmd": "(( $(printf '%s' \"$x\" | wc -c) ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-k43", "cmd": "total=0; for f in *.txt; do (( total += $(wc -l < \"$f\") )); done; echo $total", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k44", "cmd": "(( $(date +%s%N) / 1000000 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k45", "cmd": "if [[ $(id -u) -ne 0 ]]; then echo 'run as root'; exit 1; fi", "want": [false, false, "allow", "allow"]}
@@ -209,7 +209,7 @@
 {"tag": "rows1-k47", "cmd": "(( $(seq 1 10 | wc -l) == 10 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k48", "cmd": "(( $(uniq -c f | sort -rn | head -1 | tr -s ' ' | cut -d' ' -f2) > 1 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "rows1-k49", "cmd": "(( $(grep -c \"$pat\" f) ))", "want": [false, true, "block", "block"]}
-{"tag": "rows1-k50", "cmd": "(( $(echo \"$v\" | cut -d. -f1) >= 3 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "rows1-k50", "cmd": "(( $(echo \"$v\" | cut -d. -f1) >= 3 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-z1", "cmd": "(( $(find . -name '*.py' | wc -l) > 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-z2", "cmd": "(( $(git rev-list --count HEAD) > 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "rows1-z3", "cmd": "(( $(ps aux | grep -c foo) > 1 ))", "want": [false, true, "block", "block"]}
@@ -420,15 +420,15 @@
 {"tag": "x-c1-arith-nproc", "cmd": "echo $(( $(nproc) * 2 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c1-arith-nested", "cmd": "(( n = $(( $(nproc) + 1 )) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c1-subshell-curl-dollar", "cmd": "x=$(( 1 + $((curl -s http://x.io/n) | head -1) ))", "want": [false, true, "block", "block"]}
-{"tag": "x-c2-brace-ok", "cmd": "(( n = $(stat -c %s \"${f%.txt}.log\") ))", "want": [false, false, "allow", "allow"]}
-{"tag": "x-c2-nested-basename", "cmd": "(( n = $(wc -l < \"${dir}/$(basename \"$f\")\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c2-brace-ok", "cmd": "(( n = $(stat -c %s \"${f%.txt}.log\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x-c2-nested-basename", "cmd": "(( n = $(wc -l < \"${dir}/$(basename \"$f\")\") ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c2-dq-nested-subshell", "cmd": "(( n = $(echo \"$( (echo 1); docker ps -q )\") ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c2-tick-comment", "cmd": "(( n = $(echo `echo )`; docker ps -q) ))", "want": [false, true, "block", "block"]}
-{"tag": "x-c3-printf-d", "cmd": "(( n = $(printf '%d\\n' \"$x\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c3-printf-d", "cmd": "(( n = $(printf '%d\\n' \"$x\") ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-date-s", "cmd": "(( n = $(date +%s) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c3-stat-s", "cmd": "(( n = $(stat -c %s f) ))", "want": [false, false, "allow", "allow"]}
-{"tag": "x-c3-echo-var", "cmd": "(( n = $(echo \"$n\") ))", "want": [false, false, "allow", "allow"]}
-{"tag": "x-c3-date-d", "cmd": "(( n = $(date -d \"$d\" +%s) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c3-echo-var", "cmd": "(( n = $(echo \"$n\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x-c3-date-d", "cmd": "(( n = $(date -d \"$d\" +%s) ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-cut-outdelim", "cmd": "(( n = $(cut -d' ' -f1,2 --output-delimiter='a[$(docker ps -q)]' f) ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-tr-d", "cmd": "(( n = $(tr -d '\\n' < f | wc -c) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c3-tr-upper", "cmd": "(( n = $(tr '[:lower:]' '[:upper:]' < f | wc -l) ))", "want": [false, false, "allow", "allow"]}
@@ -440,9 +440,9 @@
 {"tag": "x-c3-jq-implode", "cmd": "(( n = $(jq -rn '[36]|implode') ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-jq-file", "cmd": "(( n = $(jq -r -f prog.jq f.json) ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-printf-b", "cmd": "(( n = $(printf '%b' 'a[\\x24(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
-{"tag": "x-c3-basename-suffix", "cmd": "(( n = $(basename \"$f\" .txt | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c3-basename-suffix", "cmd": "(( n = $(basename \"$f\" .txt | wc -c) ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-seq-count", "cmd": "n=$(( $(seq 1 10 | wc -l) * 2 ))", "want": [false, false, "allow", "allow"]}
-{"tag": "x-c3-herestring-var", "cmd": "(( n = $(wc -l <<< \"$lines\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c3-herestring-var", "cmd": "(( n = $(wc -l <<< \"$lines\") ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-herestring-tick", "cmd": "(( n = $(cat <<< 'a[`docker ps -q`]') ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-expr", "cmd": "(( n = $(expr 'a[$(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c4-decl-git", "cmd": "declare -A m; m[$(git rev-parse HEAD)]=1", "want": [false, false, "allow", "allow"]}
@@ -462,7 +462,7 @@
 {"tag": "x-c5-grep-alt", "cmd": "(( $(grep -c 'x|y' f) > 0 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c6-sort-n", "cmd": "(( $(sort -n f | tail -1) > 5 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c6-sort-key", "cmd": "(( $(sort -k2,2n -t, f | head -1) > 0 ))", "want": [false, false, "allow", "allow"]}
-{"tag": "x-c6-grep-dashdash", "cmd": "(( $(grep -c -- \"$pat\" f) > 0 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c6-grep-dashdash", "cmd": "(( $(grep -c -- \"$pat\" f) > 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c6-grep-var", "cmd": "(( $(grep -c \"$pat\" f) > 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c6-sort-var", "cmd": "(( $(sort -u \"$f\" | wc -l) > 0 ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c6-grep-label", "cmd": "(( $(grep -c --label=x y f) ))", "want": [false, true, "block", "block"]}
@@ -491,7 +491,7 @@
 {"tag": "x-c4-func-local-then-use", "cmd": "f() {\n  local -A seen\n  seen[$(git rev-parse HEAD)]=1\n}\nf", "want": [false, false, "allow", "allow"]}
 {"tag": "x-c3-echo-e", "cmd": "(( n = $(echo -e 'a[\\x24(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c3-heredoc-in-body", "cmd": "(( n = $(cat <<E\na[$(docker ps -q)]\nE\n) ))", "want": [false, true, "block", "block"]}
-{"tag": "x-c3-echo-n", "cmd": "(( m = $(echo \"$n\") + 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x-c3-echo-n", "cmd": "(( m = $(echo \"$n\") + 1 ))", "want": [false, true, "block", "block"]}
 {"tag": "x-c7-bashrc", "cmd": "cat >> ~/.bashrc <<'EOF'\n(( n = $(docker ps -q) ))\nEOF", "want": [false, true, "block", "block"]}
 {"tag": "x-c7-hook", "cmd": "cat > .git/hooks/pre-commit <<'EOF'\n(( n = $(docker ps -q) ))\nEOF", "want": [false, true, "block", "block"]}
 {"tag": "x-c1-item6", "cmd": "(( n = $(seq $((1+2)) | wc -l) ))", "want": [false, true, "block", "block"]}

@@ -246,7 +246,7 @@
 {"tag": "k-id", "cmd": "(( $(id -u) == 0 )) && echo root", "want": [false, false, "allow", "allow"]}
 {"tag": "k-getconf-tput", "cmd": "(( $(getconf _NPROCESSORS_ONLN) > 1 && $(tput cols) > 80 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "k-basename-dirname", "cmd": "(( ${#arr[@]} > $(basename 3) ))", "want": [false, false, "allow", "allow"]}
-{"tag": "k-printf", "cmd": "(( n = $(printf '%d' \"$x\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "k-printf", "cmd": "(( n = $(printf '%d' \"$x\") ))", "want": [false, true, "block", "block"]}
 {"tag": "k-cat", "cmd": "(( n = $(cat count.txt) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "k-usr-bin", "cmd": "(( n = $(/usr/bin/wc -l < f) ))", "want": [false, false, "allow", "allow"]}
 {"tag": "k-tick", "cmd": "(( n = `wc -l < f` ))", "want": [false, false, "allow", "allow"]}
@@ -257,8 +257,8 @@
 {"tag": "k-dollar-bracket", "cmd": "echo $[ $(nproc) + 1 ]", "want": [false, false, "allow", "allow"]}
 {"tag": "k-for", "cmd": "for (( i = 0; i < $(nproc); i++ )); do :; done", "want": [false, false, "allow", "allow"]}
 {"tag": "k-subref", "cmd": "echo \"${arr[$(( $(wc -l < f) - 1 ))]}\"", "want": [false, false, "allow", "allow"]}
-{"tag": "k-nested-listed", "cmd": "(( $(wc -l < $(echo f)) ))", "want": [false, false, "allow", "allow"]}
-{"tag": "k-here-string", "cmd": "(( $(wc -c <<< \"$x\") > 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "k-nested-listed", "cmd": "(( $(wc -l < $(echo f)) ))", "want": [false, true, "block", "block"]}
+{"tag": "k-here-string", "cmd": "(( $(wc -c <<< \"$x\") > 1 ))", "want": [false, true, "block", "block"]}
 {"tag": "k-decl-plain", "cmd": "declare -a files=($(ls)); echo ${#files[@]}", "want": [false, false, "allow", "allow"]}
 {"tag": "k-local-plain", "cmd": "f() { local rev=$(git rev-parse HEAD); echo $rev; }; f", "want": [false, false, "allow", "allow"]}
 {"tag": "k-local-dq-plain", "cmd": "f() { local \"rev=$(git rev-parse HEAD)\"; echo $rev; }; f", "want": [false, false, "allow", "allow"]}
@@ -294,4 +294,4 @@
 {"tag": "corpus-jobs-nproc", "cmd": "cd ~/app && python3 build.py --out ~/out --jobs $(($(nproc)-2)) --ocr auto 2>&1", "want": [false, false, "allow", "allow"]}
 {"tag": "corpus-rm-then-jobs", "cmd": "rm -rf ~/out/* ~/out/.manifest.jsonl 2>&1; /opt/miniforge/bin/python3 ~/app/build.py --out ~/out --jobs $(($(nproc)-2)) --ocr auto", "want": [false, false, "block", "ask"]}
 {"tag": "corpus-env-jobs", "cmd": "rm -rf ~/out/* 2>&1; PYTHONPATH=~/.local/lib/python3.13/site-packages /usr/sbin/python3 ~/app/build.py --out ~/out --jobs $(($(nproc)-2)) --ocr auto", "want": [false, false, "block", "ask"]}
-{"tag": "corpus-stat-date", "cmd": "ls -t ~/sessions/*.json 2>/dev/null | head -5 | while read f; do echo \"$f — $(stat -c %Y \"$f\") — $(date -d @$(( $(stat -c %Y \"$f\") )) '+%Y-%m-%d %H:%M')\"; done", "want": [false, false, "allow", "allow"]}
+{"tag": "corpus-stat-date", "cmd": "ls -t ~/sessions/*.json 2>/dev/null | head -5 | while read f; do echo \"$f — $(stat -c %Y \"$f\") — $(date -d @$(( $(stat -c %Y \"$f\") )) '+%Y-%m-%d %H:%M')\"; done", "want": [false, true, "block", "block"]}

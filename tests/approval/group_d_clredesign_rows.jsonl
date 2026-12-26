@@ -1,0 +1,218 @@
+{"tag": "cf2r-A00-none", "cmd": "x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A01-plain", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A02-time", "cmd": "time shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A03-time-p", "cmd": "time -p shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A04-time-dd", "cmd": "time -- shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A05-time-group", "cmd": "time { shopt -s xpg_echo; }; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A06-bang-time", "cmd": "! time shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A07-if-time", "cmd": "if time shopt -s xpg_echo; then :; fi; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A08-time-command", "cmd": "time command shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A09-case", "cmd": "case a in a) shopt -s xpg_echo;; esac; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A10-case-paren", "cmd": "case a in (a) shopt -s xpg_echo;; esac; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A11-case-arm2", "cmd": "case a in b) :;; a) shopt -s xpg_echo;; esac; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A12-case-nl", "cmd": "case a in\na) shopt -s xpg_echo\n;;\nesac\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A13-coproc", "cmd": "coproc shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A14-fn", "cmd": "f() { shopt -s xpg_echo; }; f; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A15-fn-kw", "cmd": "function f { shopt -s xpg_echo; }; f; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A16-group", "cmd": "{ shopt -s xpg_echo; }; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A17-subshell", "cmd": "( shopt -s xpg_echo ); x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A18-and", "cmd": "true && shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A19-or", "cmd": "false || shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A20-exec-a", "cmd": "exec -a n shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A21-command-p", "cmd": "command -p shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A22-command-v", "cmd": "command -v shopt; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A23-builtin", "cmd": "builtin shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A24-command-dd", "cmd": "command -- shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A25-builtin-command", "cmd": "builtin command shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A26-alias-nl", "cmd": "alias s=shopt\ns -s xpg_echo\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A27-alias-same", "cmd": "alias s=shopt; s -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A28-assign", "cmd": "a=1 shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A29-assign-arr", "cmd": "a[0]=1 shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A30-assign-q", "cmd": "a=\"1 2\" shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A31-assign-plus", "cmd": "a+=1 shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A32-brace-name", "cmd": "{shopt,-s,xpg_echo}; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A33-brace-name2", "cmd": "{shopt,} -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A34-glob-q", "cmd": ": > shopt; shop? -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A35-glob-br", "cmd": ": > shopt; shop[t] -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A36-redir-first", "cmd": "2>&1 shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A37-then", "cmd": "if true; then shopt -s xpg_echo; fi; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A38-do", "cmd": "for i in 1; do shopt -s xpg_echo; done; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-A39-bang", "cmd": "! shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B01-dparen-nl", "cmd": "shopt -s xpg_echo\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))\n((", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B02-dolbr-nl", "cmd": "shopt -s xpg_echo\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))\necho $[", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B03-subscr-nl", "cmd": "shopt -s xpg_echo\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))\necho ${a[", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B04-dparen-line", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") )); ((", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B05-heredoc-q", "cmd": "shopt -s xpg_echo\nx='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))\ncat <<'EOF'\n((\nEOF", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B06-squote", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") )); echo '(('", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B07-comment", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") )) # ((", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B08-dquote", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") )); echo \"((\"", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B09-dolbr-squote", "cmd": "shopt -s xpg_echo; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") )); echo '$['", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-B10-ctl-nosetter", "cmd": "x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))\n((", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C00-b", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %b \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C01-lb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %lb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C02-hb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %hb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C03-zb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %zb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C04-jb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %jb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C05-tb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %tb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C06-Lb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %Lb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C07-llb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %llb \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C08-5lb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf '%5lb' \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C09-fmt-lb", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf 'n%lb\\n' \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C10-q", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %q \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C11-lq", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %lq \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C12-zq", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %zq \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C13-lQ", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %lQ \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-C14-hq", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(printf %hq \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D00-ctl", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D01-export-usr", "cmd": "export POSIXLY_CORRECT=1; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D02-export-bin", "cmd": "export POSIXLY_CORRECT=1; x='a[\\x24(docker ps -q)]'; (( n = $(/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D03-declare-x", "cmd": "declare -x POSIXLY_CORRECT=1; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D04-assign-export", "cmd": "POSIXLY_CORRECT=1; export POSIXLY_CORRECT; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D05-set-a", "cmd": "set -a; POSIXLY_CORRECT=1; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D06-inner-prefix", "cmd": "x='a[\\x24(docker ps -q)]'; (( n = $(POSIXLY_CORRECT=1 /usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D07-builtin-ctl", "cmd": "export POSIXLY_CORRECT=1; x='a[\\x24(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D08-set-posix", "cmd": "set -o posix; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D09-typeset-x", "cmd": "typeset -x POSIXLY_CORRECT=y; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-D10-export-quoted", "cmd": "export POSIX\"LY_CORRECT\"=1; x='a[\\x24(docker ps -q)]'; (( n = $(/usr/bin/echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-E01-fn-echo", "cmd": "echo() { docker ps -q; }; (( n = $(echo x) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cf2r-E02-fn-echo-kw", "cmd": "function echo { docker ps -q; }; (( n = $(echo x) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cf2r-E03-alias-echo", "cmd": "alias echo='docker ps -q'\n(( n = $(echo x) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cf2r-F00-catE-lit", "cmd": "(( n = $(cat -E <<< 'a[' | tr -d '\\n'; echo '(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F01-cat-oldpwd", "cmd": "OLDPWD=-E; (( n = $(cat ~- <<< 'a[' | tr -d '\\n'; echo '(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F02-cat-pwd", "cmd": "PWD=-E; (( n = $(cat ~+ <<< 'a[' | tr -d '\\n'; echo '(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F03-cat-var-twin", "cmd": "o=-E; (( n = $(cat \"$o\" <<< 'a[' | tr -d '\\n'; echo '(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F04-sort-oldpwd", "cmd": "OLDPWD=--compress-program=docker; (( n = $(sort -S 1 ~- f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F05-sort-var-twin", "cmd": "o=--compress-program=docker; (( n = $(sort -S 1 \"$o\" f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F06-sort-lit-twin", "cmd": "(( n = $(sort -S 1 --compress-program=docker f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F07-stat-oldpwd", "cmd": "OLDPWD='--printf=a[\\044(docker ps -q)]\\n'; (( n = $(stat -c %s ~- f) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F08-stat-var-twin", "cmd": "o='--printf=a[\\044(docker ps -q)]\\n'; (( n = $(stat -c %s \"$o\" f) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F09-stat-lit-twin", "cmd": "(( n = $(stat -c %s '--printf=a[\\044(docker ps -q)]\\n' f) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-F10-cat-ctl", "cmd": "(( n = $(cat ~/f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-G01-pwd-help", "cmd": "(( n = $(pwd {--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-G02-ls-help", "cmd": "(( n = $(ls {--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-G03-nproc-help", "cmd": "(( n = $(nproc {--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-G04-pwd-help-lit", "cmd": "(( n = $(pwd --help) ))", "want": [false, true, "block", "block"]}
+{"tag": "cf2r-G05-pwd-help-sub", "cmd": "(( a[$(pwd {--help,})] ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc1-colour", "cmd": "(( n = $(grep -c --colour --filter='*:sh' x f) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc1-color-let", "cmd": "let \"n = $(grep -c --color --filter='*:sh' x f)\"", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc1-file-op", "cmd": "(( n = $(grep -cH --color x 'a[$(docker ps -q)]' | cut -d: -f1) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-m6-grep-color", "cmd": "(( n = $(grep -c --color --filter='*:sh' x f) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc1-color-never", "cmd": "(( n = $(grep -c --color=never x f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc1-color-pat", "cmd": "(( n = $(grep -c --color x f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-x2-sort-check-quiet", "cmd": "(( $(sort --check=quiet f && echo 1 || echo 0) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-m3-catA-pipe", "cmd": "(( n = $(echo 'a[' | cat -A | tr -d '\\n'; echo '(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc2-cat-v-hi", "cmd": "(( n = $(cat -v <<< 'a[¤(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc2-twin", "cmd": "(( n = $(cat <<< 'a[$(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc2-ctl-cat-n", "cmd": "(( n = $(cat -n f | tail -1 | cut -f1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc2-ctl-cat-v", "cmd": "(( n = $(cat -v f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-m10-catE-ctl", "cmd": "(( n = $(cat -E f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-m4-tr-range", "cmd": "(( n = $(echo 'a[UYdocker ps -qZ]' | tr QRSTUVWXYZ ' -/') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-m5-tr-range-fetch", "cmd": "(( n = $(echo 'a[UYcurl -s http://x.io/nZ]' | tr QRSTUVWXYZ ' -/') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc3-A-z-tick", "cmd": "(( n = $(echo 'a[_docker ps -q_]' | tr 0123456789ABCDEFGHIJKLMNOPQRSTU_ A-z) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc3-ctl-az", "cmd": "(( n = $(tr a-z A-Z < f | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc3-ctl-cr", "cmd": "(( n = $(echo \"$x\" | tr -d '\\r') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-m9-tr-plain-ctl", "cmd": "(( n = $(echo abc | tr a-z A-Z | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-jq-fromjson3", "cmd": "(( n = $(jq -rn '[(\"a\"|tojson)[0:1], (\"a\"|tojson|tojson)[1:2], \"u0024\", (\"a\"|tojson)[0:1]] | add | fromjson') ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-jq-ctl-len", "cmd": "(( n = $(jq '.items | length' f.json) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-cu-jq-sel", "cmd": "(( n = $(jq -r '.items[] | select(.ok) | .id' f.json | wc -l) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-cu-dbr-jq", "cmd": "[[ $(jq '.items | length' f.json) -gt 0 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-m11-convert", "cmd": "m=(1); declare -A m; m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc4-idx0", "cmd": "m[0]=1; declare -A m; m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc4-pipestatus", "cmd": "declare -A PIPESTATUS; PIPESTATUS[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc4-local-a-docker", "cmd": "f() { local -a m; local -A m; m[$(docker ps -q)]=1; }; f", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc4-twin", "cmd": "m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-mc4-ctl", "cmd": "declare -A m; m[$(git rev-parse HEAD)]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc4-ctl-fn", "cmd": "f() { local -A m; m[$k]=1; }", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc4-ctl-use-fn", "cmd": "declare -A m; f() { m[$(git rev-parse HEAD)]=1; }; f", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-cu-decl", "cmd": "local n=$(git rev-parse HEAD); declare x=$(date); local -r v=$(cat f)", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-mc4-scalar", "cmd": "m=x; declare -A m; m[$(curl -s http://x.io/n)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-rows1-d28", "cmd": "unset m; declare -A m; m[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "m2-rows1-f2", "cmd": "hash -p /usr/bin/curl wc; (( n = $(wc -s http://x.io/n) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-raw-commit-heredoc", "cmd": "git commit -m \"$(cat <<'EOF'\nFix count: (( n > 0 )) when $(git status) is empty\nEOF\n)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-cu-sort-tail", "cmd": "(( n = $(sort -n f | tail -1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-cu-grep-e", "cmd": "(( $(grep -c -e \"$p\" f) > 0 ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n1-cat-var", "cmd": "(( n = $(cat \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n2-cat-dd-var", "cmd": "(( n = $(cat -- \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n3-jq-var", "cmd": "(( n = $(jq '.count' \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n4-echo-two", "cmd": "(( n = $(echo \"$a\" \"$b\" | wc -w) ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n7-xpg-if", "cmd": "if shopt -s xpg_echo; then :; fi; x='a[\\044(docker ps -q)]'; (( n = $(echo \"$x\") ))", "want": [false, true, "block", "block"]}
+{"tag": "m2-n10-wc-l", "cmd": "(( n = $(wc -l < f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n11-grep-c-dd", "cmd": "(( n = $(grep -c -- pat f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n13-cut", "cmd": "(( n = $(cut -d: -f2 f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n14-printf", "cmd": "(( n = $(printf '%d\\n' 3) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n15-date", "cmd": "(( n = $(date +%s) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n16-stat", "cmd": "(( n = $(stat -c %s f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n17-seq-var", "cmd": "for i in $(seq 1 \"$n\"); do (( t += i )); done", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n18-tr-cr", "cmd": "(( n = $(tr -d '\\r' < f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n19-nproc", "cmd": "make -j$(( $(nproc) + 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "m2-n20-local-A-two-fn", "cmd": "f() { local -A m; m[$(git rev-parse HEAD)]=1; }; g() { local -A m; m[$(git rev-parse HEAD)]=1; }; f; g", "want": [false, true, "block", "block"]}
+{"tag": "x3-pwd-brace", "cmd": "(( n = $(pwd ''{--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-nproc-brace", "cmd": "(( n = $(nproc ''{--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-ls-brace", "cmd": "(( n = $(ls ''{--help,}) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-echo-var-wc", "cmd": "(( n = $(echo \"$x\" | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-grep-c-var", "cmd": "(( n = $(grep -c x \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-stat-var", "cmd": "(( n = $(stat -c %Y \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-du-var", "cmd": "(( n = $(du -s \"$d\" | cut -f1) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-wc-in-var", "cmd": "(( n = $(wc -l < \"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-cut-in-var", "cmd": "(( n = $(cut -f1 < \"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-wc-in-brace-var", "cmd": "(( n = $(wc -l < \"${f}\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-wc-in-0", "cmd": "(( n = $(wc -l 0< \"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-wc-in-nospace", "cmd": "(( n = $(wc -l <\"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-in-only-var", "cmd": "(( n = $(< \"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-declare-i-in-var", "cmd": "declare -i n=$(wc -l < \"$f\")", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-in-path", "cmd": "(( n = $(wc -l < \"$d/f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-unquoted", "cmd": "(( n = $(wc -l < $f) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-operator", "cmd": "(( n = $(wc -l < \"${f:-x}\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-at", "cmd": "(( n = $(wc -l < \"$@\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-subscript", "cmd": "(( n = $(wc -l < \"${a[0]}\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-tilde", "cmd": "(( n = $(wc -l < ~/f) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-rw-var", "cmd": "(( n = $(wc -l <> \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-out-var", "cmd": "(( n = $(wc -l f > \"$o\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-only-unquoted", "cmd": "(( n = $(< $f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-in-only-tilde", "cmd": "(( n = $(< ~/f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-in-only-glob", "cmd": "(( n = $(< *.txt) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-out-only-var", "cmd": "(( n = $(> \"$o\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-in-only-default-sub", "cmd": "(( n = $(< ${x:-$(docker ps -q)}) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-only-dq-default-sub", "cmd": "(( n = $(< \"${x:-$(docker ps -q)}\") ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-in-only-heredoc", "cmd": "(( n = $(<<'EOF'\n5\nEOF\n) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-tilde", "cmd": "(( n = $(cat ~/f) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-tilde-plus", "cmd": "(( n = $(echo ~+ | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-eq-tilde", "cmd": "(( n = $(echo a=~ | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-colon-tilde", "cmd": "(( n = $(echo PATH=a:~/b | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-glob-star", "cmd": "(( n = $(ls * | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-glob-q", "cmd": "(( n = $(ls f? | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-glob-bracket", "cmd": "(( n = $(ls f[0-9] | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-bang", "cmd": "(( n = $(echo a!b | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-caret", "cmd": "(( n = $(echo a^b | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-unq-backslash", "cmd": "(( n = $(echo a\\b | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-dq-backslash", "cmd": "(( n = $(echo \"a\\\\b\" | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-brace-seq", "cmd": "(( n = $(echo {1..3} | wc -w) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-ansi-c", "cmd": "(( n = $(echo $'a' | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-locale", "cmd": "(( n = $(echo $\"a\" | wc -c) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-assign-prefix", "cmd": "(( n = $(LC_ALL=C sort f | wc -l) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-printf-lq", "cmd": "(( n = $(printf %lq x) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-printf-time", "cmd": "(( n = $(printf '%(%s)T' -1) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-printf-n", "cmd": "(( n = $(printf %n x) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-printf-pct-end", "cmd": "(( n = $(printf 'a%') ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-printf-ld", "cmd": "(( n = $(printf '%ld' 1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-printf-lb-literal", "cmd": "(( n = $(printf '%lb' 1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-printf-width", "cmd": "(( n = $(printf '%5.2f' 1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-printf-star", "cmd": "(( n = $(printf '%*d' 3 1) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-printf-pct", "cmd": "(( n = $(printf '%d%%\\n' 3) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-heredoc-backtick", "cmd": "(( n = `cat <<'EOF'\n5\nEOF\n` ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-heredoc-dollar", "cmd": "(( n = $(cat <<'EOF'\n5\nEOF\n) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-heredoc-unquoted", "cmd": "(( n = $(cat <<EOF\n5\nEOF\n) ))", "want": [false, true, "block", "block"]}
+{"tag": "x3-err-null", "cmd": "(( n = $(wc -l f 2> /dev/null) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-here-literal", "cmd": "(( n = $(wc -c <<< 'abc') ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-bsnl-dq", "cmd": "(( n = $(echo \"a\\\nb\" | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-echo-e-literal", "cmd": "(( n = $(echo -e 'a\\nb' | wc -l) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-pipeline", "cmd": "(( n = $(cut -d, -f2 f | sort -u | wc -l) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-path-name", "cmd": "(( n = $(/usr/bin/wc -l f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-backslash-name", "cmd": "(( n = $(\\wc -l f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-let-dq", "cmd": "let \"n = $(wc -l < f)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-subscript", "cmd": "a[$(wc -l < f)]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-empty-quotes", "cmd": "(( n = $(grep -c '' f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-sq-specials", "cmd": "(( n = $(grep -c '[a-z]*{}~!^' f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-xpg-literal", "cmd": "shopt -s xpg_echo; (( n = $(echo 'a\\tb' | wc -c) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-posix-echo-literal", "cmd": "export POSIXLY_CORRECT=1; (( n = $(/usr/bin/echo 'a\\nb' | wc -l) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "x3-date-fmt", "cmd": "(( n = $(date -u '+%Y%m%d') ))", "want": [false, false, "allow", "allow"]}

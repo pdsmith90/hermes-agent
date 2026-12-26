@@ -118,7 +118,7 @@ def test_dollar_double_paren_is_arithmetic_only_as_bash_decides(text, arithmetic
     ("printf '%d\\n' 3", True),
     ("date +%s", True),
     ("stat -c %s f", True),
-    ('echo "$n"', True),
+    ('echo "$n"', False),  # every word a literal word (the redesign, item 118)
     ("printf 'a[\\x24(id)]'", False),
     ("echo 'a[$(id)]'", False),
     ("date '+a[$(id)]'", False),
@@ -132,7 +132,7 @@ def test_dollar_double_paren_is_arithmetic_only_as_bash_decides(text, arithmetic
     ("sort -n -k2,2 -t, f", True),
     ("sort -S 1K --compress-program=sh f", False),
     ('sort $opts f', False),
-    ("sort -- $f", True),
+    ("sort -- $f", False),
     ("grep -c -e x f", True),
     ("grep --pager=sh x f", False),
 ])
@@ -163,14 +163,15 @@ def test_nested_substitutions_in_arguments_are_read_once(monkeypatch):
     # Each argument word holding nested substitutions is read again for its literal text. Each nested `$(` there
     # asked the shared scanner for its end, and each body charged the bodies nested in it again: 150 nested
     # `echo $(…)` took 5 million units of a budget of 4 million and asked. A piece's answer is read once, and a body
-    # charges what it reads itself (370,000 units).
+    # charges what it reads itself (370,000 units). Since the redesign (item 118) a word holding a substitution is
+    # no literal word, so the outer echo blocks; the reading still stays inside the budget.
     from approval.detection import arith_code, parser_budget
 
-    command = "(( n = " + '$(echo "' * 150 + "1" + '")' * 150 + " ))"  # quoted: an unquoted one may split into -e
+    command = "(( n = " + '$(echo "' * 150 + "1" + '")' * 150 + " ))"
     monkeypatch.setattr(parser_budget, "MAX_SCAN_UNITS", 0)
     monkeypatch.setattr(parser_budget, "SCAN_UNITS_PER_CHAR", 400)
     with parser_budget.parser_budget(command):
-        assert arith_code.arithmetic_unlisted(command) is None
+        assert arith_code.arithmetic_unlisted(command) is not None
 
 
 @pytest.mark.parametrize("command", [

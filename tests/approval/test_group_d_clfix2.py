@@ -121,15 +121,15 @@ def test_an_optional_value_never_takes_the_next_word(body, listed):
     ("getconf -a", False),
     ("tput -S", False),
     # Printed literal text is printable ASCII, and text an escape-reading program turns into other characters
-    # may not come from an expansion.
+    # may not come from an expansion. Since the redesign (item 118) no word may expand.
     ("cat <<< 'a[\u00a4(id)]'", False),
     ("echo 'a\tb'", False),
     ('echo -e "$x"', False),
-    ('echo "$x"', True),
-    ('echo -E "$x"', True),
+    ('echo "$x"', False),
+    ('echo -E "$x"', False),
     ('printf %b "$x"', False),
     ('printf %q "$x"', False),
-    ('printf "%s\\n" "$x"', True),
+    ('printf "%s\\n" "$x"', False),
     ("grep -c '\u00e9' f", False),
 ])
 def test_every_listed_program_takes_a_closed_option_list(body, listed):
