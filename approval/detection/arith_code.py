@@ -750,8 +750,9 @@ def _options_closed(program: str, args: list[str]) -> bool:
             pass
         elif plain.startswith("--"):
             name, eq, value = plain.partition("=")
-            if name in optional:
-                if not re.fullmatch(optional[name], value):
+            if name in optional:  # bare and then `--`: a grep that takes the next word would read on as options
+                if not re.fullmatch(optional[name], value) or (
+                        not eq and [unquoted(w) for w in args[k + 1:k + 2]] == ["--"]):
                     return False
             elif name in grammar.long_valued:
                 values.append((name, value if eq else args[k + 1] if k + 1 < len(args) else ""))
