@@ -73,6 +73,12 @@ def test_row_verdict(command, expected, monkeypatch):
     ("sort --check=quiet f", True),
     ("sort --check --compress-program=sh f", False),
     ("grep -cH --color x 'a[$(id)]'", False),    # the file name grep prints is read again
+    # A bare one before `--`: a grep that took the next word as the value would read the word after as an option.
+    ("grep -c --color -- --filter='*:sh' f", False),
+    ("grep -c --context -- --filter='*:sh' f", False),
+    ("grep -c --colour \"--\" --pager=sh f", False),
+    ("grep --color -c x f", True),
+    ("grep -c -- -x f", True),
 ])
 def test_an_optional_value_never_takes_the_next_word(body, listed):
     from approval.detection.arith_code import _runs_listed
