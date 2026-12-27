@@ -1445,10 +1445,14 @@ def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
     command starts and quotes of every walker may be wrong (CYMF2): the first *opener* after its ``(``, quotes ignored,
     starts a span that runs to the end of *text* (fail closed); none without one. Inside a detection call, only when
     a command it reads as written has such a ``$(`` (:func:`written_untold`): a variant that dropped a ``\\"``'s
-    backslash reads a ``$(`` as unclosed that bash closes."""
+    backslash reads a ``$(`` as unclosed that bash closes. A heredoc body no line ends is data to the end of the text
+    in bash: the span starts at an untold ``$(`` before it, if any (one it leaves open is)."""
     if (written := written_commands()) and not any(written_untold(command) for command in written):
         return []
-    if (untold := untold_substitution(text)) is None or (match := opener.search(text, untold + 2)) is None:
+    if (untold := untold_substitution(text)) is not None and any(
+            start == untold and line == len(text) for start, line, _end, _quoted in heredoc_bodies(text)[0]):
+        untold = untold_substitution(text[:untold - 1])  # without the line break that starts the body
+    if untold is None or (match := opener.search(text, untold + 2)) is None:
         return []
     return [(match.start(), len(text))]
 
