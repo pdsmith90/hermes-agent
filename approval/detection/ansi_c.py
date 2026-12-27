@@ -47,7 +47,10 @@ def expand_ansi_c_quotes(command: str) -> str:
     ``$'`` is ANSI-C quoting only outside quotes, including inside a ``$(...)`` / backtick
     substitution nested in double quotes; inside double quotes it is a literal ``$'``. ``$"..."``
     (locale translation) is a double-quoted string, so its ``$`` is dropped. An unterminated
-    ``$'`` is left as is."""
+    ``$'`` is left as is. A heredoc body is no shell text of this command (round 3d, RTMF8): it is expanded line by
+    line (:func:`_expand_body_line`), as the script a shell reading it would run (``bash <<'EOF'``), so no quote in it
+    reaches past its terminator line; an unquoted one with its backslash-newlines joined first as bash joins them, a
+    quoted one with them kept."""
     if "$" not in command:
         return command
     out: list[str] = []
@@ -55,18 +58,42 @@ def expand_ansi_c_quotes(command: str) -> str:
     # its own paren depth) and "`" (backtick opened inside double quotes).
     stack: list[list] = [["u", 0]]
     i, n = 0, len(command)
+    bodies = {}
+    if "<<" in command:
+        from approval.detection.parser_budget import heredoc_bodies  # health: allow PLC0415 -- parser_budget imports this module
+
+        bodies = {start: (line, end, quoted) for start, line, end, quoted in heredoc_bodies(command)[0]}
     while i < n:
+        if i in bodies:
+            line, end, quoted = bodies.pop(i)
+            body = command[i:line] if quoted else _CONTINUATION_RE.sub(r"\1", command[i:line])
+            out.append("\n".join(map(_expand_body_line, body.split("\n"))) + command[line:end])
+            i = end
+            continue
         i = _step(command, i, stack, out)
     return "".join(out)
 
 
+_CONTINUATION_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # an unescaped backslash-newline
+
+
+def _expand_body_line(line: str) -> str:
+    """One heredoc body line expanded alone; kept as written where its expansion would add a line break, so that no
+    new line in the body can read as its terminator."""
+    expanded = expand_ansi_c_quotes(line)
+    return line if "\n" in expanded else expanded
+
+
 def _is_shell_comment_start(command: str, index: int) -> bool:
     """Whether the ``#`` at *index* starts a comment: it must begin a word. An escaped separator
-    (``echo \\ #``) is part of the previous word, so its ``#`` is literal and what follows runs."""
+    (``echo \\ #``) is part of the previous word, so its ``#`` is literal and what follows runs. After a ``)`` it is
+    no comment either (round 3d, RTMF7): after the ``)`` that closes ``$(``, ``$((``, ``<(`` or ``>(`` it is part of
+    the word; after a subshell's it starts one, and ``arith_code.untold_substitution`` fails closed where reading that
+    comment as code changes the quote state."""
     if command[index] != "#" or index == 0:
         return command[index] == "#"
     prev = command[index - 1]
-    if not (prev.isspace() or prev in ";&|()<>"):
+    if not (prev.isspace() or prev in ";&|(<>"):
         return False
     j = index - 2
     while j >= 0 and command[j] == "\\":

@@ -1711,7 +1711,7 @@ def _command_detection_variants(
     unterminated/mis-parsed `<<` stay.
     """
     seen: set[str] = set()
-    for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
+    for source in dict.fromkeys((*heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors), *_parser_budget.heredocs_blanked(command))):  # every body out (RTMF6)
         for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
             if variant not in seen:
                 seen.add(variant)

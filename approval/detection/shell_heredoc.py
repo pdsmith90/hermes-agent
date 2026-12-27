@@ -17,6 +17,7 @@ import bisect
 import re
 
 from approval.detection.bash_reader import first_foreign_command
+from approval.detection.parser_budget import near_terminator
 
 # Non-shell interpreters whose quoted heredoc bodies are data for THAT interpreter; optional
 # VAR=... assignments, ``env`` and a path prefix allowed. Narrow on purpose: unmatched = visible.
@@ -96,7 +97,7 @@ def _parse_heredoc_operator(command: str, index: int):
         return None
     delimiter: list[str] = []
     quoted = False
-    while cursor < len(command) and not (command[cursor].isspace() or command[cursor] in ";&|<>()"):
+    while cursor < len(command) and command[cursor] not in " \t\n;&|<>()":  # `\r` is a word char (RTMF8)
         char = command[cursor]
         if char == "$":  # ``$'E'`` / ``$"E"``: bash ends at ``E``, not ``$E`` — never guess, mask nothing
             return None
@@ -169,7 +170,7 @@ def _scan_heredoc_command_unit(command: str, start: int):
             quote = char
             cursor += 1
         elif char == "#" and (cursor == start or command[cursor - 1].isspace()
-                              or command[cursor - 1] in ";&|()"):
+                              or command[cursor - 1] in ";&|("):  # after `)`, part of the word (RTMF7)
             comment = True
             cursor += 1
         elif command.startswith("<<<", cursor):
@@ -213,15 +214,18 @@ def _heredoc_feeds_only_inert_owner(
 
 def _find_heredoc_close(
         command: str, body_start: int, delimiter: str, strip_tabs: bool, *, joins_continuations: bool = False,
+        strict: bool = False,
 ) -> int | None:
     """Return the position after an exact shell heredoc terminator line. With *joins_continuations*
     (an unquoted delimiter), a line ending in an odd run of backslashes is joined to the next one
-    before the comparison, as bash does: `x\\` then `EOF` is the body line `xEOF`."""
+    before the comparison, as bash does: `x\\` then `EOF` is the body line `xEOF`. Only the line break is taken off
+    (round 3d, RTMF8: bash keeps a `\\r`, and `E\\r` ends only a `<<E\\r` body). With *strict*, None also when a body
+    line :func:`parser_budget.near_terminator` reads as the delimiter (fail closed)."""
     cursor, line = body_start, ""
     while True:
         newline = command.find("\n", cursor)
         after = len(command) if newline == -1 else newline + 1
-        line += command[cursor:after].removesuffix("\n").removesuffix("\r")
+        line += command[cursor:after].removesuffix("\n")
         cursor = after
         if joins_continuations and newline != -1 and (len(line) - len(line.rstrip("\\"))) % 2:
             line = line[:-1]
@@ -229,7 +233,7 @@ def _find_heredoc_close(
         candidate = line.lstrip("\t") if strip_tabs else line
         if candidate == delimiter:
             return after
-        if newline == -1:
+        if newline == -1 or (strict and near_terminator(candidate, delimiter)):
             return None
         line = ""
 

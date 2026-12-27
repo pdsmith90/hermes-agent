@@ -20,7 +20,8 @@ from typing import NamedTuple
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.parser_budget import (
-    _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo, written_commands)
+    _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, heredoc_bodies, memo,
+    written_commands)
 from approval.detection.shell_heredoc import _find_heredoc_close, _mask_simple_quotes, data_heredoc_bodies
 from approval.detection.variant_case import is_unmarked
 
@@ -367,13 +368,39 @@ def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
     its parentheses, as bash reads it. Where :func:`substitution_end` cannot tell the end only because of text the
     scanner reads as bash does (:func:`_told_end`), the end is told. Without *unterminated*, a ``$(`` neither closes is
     passed over. None when every ``$(`` ends where bash ends it. A quoted-delimiter heredoc body a data program reads
-    (:func:`shell_heredoc.data_heredoc_bodies`) runs nothing and is read as blank."""
+    (:func:`shell_heredoc.data_heredoc_bodies`) runs nothing and is read as blank.
+
+    Round 3d: the told reading is a closed list (:func:`_told_end`). Also found: a backtick body whose bash
+    de-escaping (``\\$``, ``\\```, ``\\\\``) holds such a ``$(``; a ``#`` after a ``)`` that closes no substitution,
+    ``<(…)`` or ``>(…)``, whose line holds a quote, backslash, backtick or ``$`` (a subshell's ``)#`` starts a comment
+    the walkers now read as code); and the start of a heredoc body bash may end elsewhere than the readers (:func:`heredoc_bodies`: one no
+    line ends, counted only with *unterminated*, or one with a line near its delimiter)."""
+    hd_bodies, suspect = heredoc_bodies(text)
     text, pending, found = _blank_data_bodies(text), [(0, len(text))], []
+    if suspect is not None and (unterminated or any(start == suspect and line < end for start, line, end, _q in hd_bodies)):
+        found.append(suspect)
     while pending:
         start, end = pending.pop()
+        # The end of the last substitution step and the `)` of the last `<(…)` / `>(…)`: a `#` there is part of the
+        # word, as bash reads it.
+        after, opens, procsub = -1, [], -1
         for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
+            prev, after = after, j if kind == "subst" else -1
+            if kind == "char" and quote is None and text[i] in "()":
+                if text[i] == "(":
+                    opens.append(text[i - 1:i] in ("<", ">"))
+                elif opens and opens.pop():
+                    procsub = i
             if kind == "subst" and text[i] == "`":
+                body = text[i + 1:j - 1]
+                if "\\" in body and untold_substitution(_BACKTICK_ESCAPE_RE.sub(r"\1", body)) is not None:
+                    found.append(i)
+                    break
                 pending.append((i + 1, j - 1))
+            elif kind == "char" and quote is None and text[i] == "#" and text[i - 1:i] == ")" and i not in (prev, procsub + 1) \
+                    and _OPAQUE_RE.search(text, i, len(text) if (eol := text.find("\n", i)) < 0 else eol):
+                found.append(i)
+                break
             elif quote != "'" and text.startswith("$(", i):
                 if kind == "subst" and text.startswith("$((", i) and _arithmetic_content(text, i, j):
                     pending.append((i + 3, j - 2))
@@ -390,11 +417,12 @@ def untold_in_scripts(text: str) -> bool:
     """Whether *text*, or a quoted string in it read as a script of its own (a ``-c`` payload, ``eval``'s words, the
     command a carrier runs), holds a ``$(`` :func:`untold_substitution` finds. In a quoted string only a ``$(`` the
     shared scanner closes counts: an unclosed one there is prose, or a payload bash refuses to parse."""
-    pending, first = [_blank_data_bodies(text)], True
+    pending, first = [text], True
     while pending:
         script = pending.pop()
-        if untold_substitution(script, unterminated=first) is not None:
+        if untold_substitution(script, unterminated=first) is not None:  # it blanks the data bodies itself
             return True
+        script = _blank_data_bodies(script) if first else script
         first, opened = False, 0
         for kind, i, _j, quote in _scan_shell(script, subst="uq", comments=True):
             if kind != "quote":
@@ -416,34 +444,65 @@ def _blank_data_bodies(text: str) -> str:
 
 
 _TOLD_STOP_RE = re.compile(r"""[\\'"`$()#<\n]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
-_RESERVED_BEFORE_RE = re.compile(r"(?<![\w-])(?:then|do|else|elif|if|while|until|time)\Z")
 _DELIMITER_RE = re.compile(r"""'([\w.-]+)'|"([\w.-]+)"|(\\?)([\w.-]+)""")  # a plain word, quoted whole or escaped
+# Where a simple command starts, for reading `case` / `esac` as an argument word (round 3d, RTMF2): a separator or
+# grouping character, or a reserved word that a command follows.
+_SEGMENT_START_RE = re.compile(r"[;&|(){}!\n]|(?<![\w./-])(?:then|do|else|elif|if|while|until)(?![\w./-])")
+_PLAIN_NAME_WORD_RE = re.compile(r"[\w./-]+")
+# First words after which the next word may be a reserved word to bash (`coproc case`, `function f case`,
+# `time -p -- case`, `for x in case`), or that are one: no plain command name.
+_KEYWORD_LEADS = frozenset({"coproc", "function", "time", "case", "esac", "for", "select", "in", "fi", "done"})
+_BACKTICK_ESCAPE_RE = re.compile(r"\\([$`\\])")  # what bash takes out of a backtick body before it parses it
+_OPAQUE_RE = re.compile(r"""['"`\\$]""")  # text whose reading as code or as a comment differs in quote state
+
+
+def _argument_word(text: str, body: int, pos: int) -> bool:
+    """Whether the ``case`` or ``esac`` at *pos* is an argument word of a simple command, by a closed list: the text
+    of its command, from the last separator, grouping character or reserved word after *body*, starts with a plain
+    name that no reserved word may follow (not ``coproc``, ``function``, ``time``, ``for``, ``select``, …) and holds a
+    word before it. Anything else may be a keyword to bash."""
+    before = text[body:pos]
+    starts = [match.end() for match in _SEGMENT_START_RE.finditer(before)]
+    words = before[starts[-1] if starts else 0:].split()
+    return bool(words) and bool(_PLAIN_NAME_WORD_RE.fullmatch(words[0])) and words[0] not in _KEYWORD_LEADS
 
 
 def _told_end(text: str, pos: int) -> int | None:
     """The end of the ``$(`` whose body starts at *pos* as bash reads it, through text the shared scanner reads with
     no effect on what follows (:func:`_neutral`): a comment, a heredoc body, a backtick body, whose quotes and
     parentheses balance; ``case`` and ``esac`` as argument words. None for a ``case`` or ``esac`` keyword, an
-    unterminated heredoc, any such text the scanner reads otherwise, and what :func:`substitution_end` cannot read."""
+    unterminated heredoc, any such text the scanner reads otherwise, and what :func:`substitution_end` cannot read.
+
+    Round 3d makes this a closed list. On it: plain words and operators; ``'…'``, ``"…"`` and ``$"…"``; ``$name`` and
+    the special parameters; ``${…}`` that :func:`_brace_end` reads; ``$(…)`` and backticks that are told themselves;
+    ``$((…))`` with arithmetic content; ``$'…'`` outside double quotes; subshells, groups, ``f()``, ``<(…)``,
+    ``>(…)``, arrays, extglob and ``[[ … =~ … ]]``, whose parentheses balance as bash's do; a comment after a blank,
+    ``;``, ``&``, ``|``, ``(`` or a line break; a heredoc whose delimiter is a plain word, ended by bash's terminator
+    rule with no line :func:`parser_budget.near_terminator` reads as its delimiter; a here-string; ``case`` and
+    ``esac`` as argument words (:func:`_argument_word`). Everything else is None (untold): ``$[``, a funsub or valsub
+    ``${ …; }``, ``${|…}``, a ``#`` after ``)``, a ``case`` or ``esac`` that may be a keyword, and any construct no one
+    has named yet that the readers pass as plain text only if bash does too."""
     body, depth, heredocs = pos, 1, []
     while match := _TOLD_STOP_RE.search(text, pos):
         charge(match.start() - pos + 1)
         pos, char = match.start(), match.group()
         if char in ("case", "esac"):
-            before = text[body:pos].rstrip(" \t")
-            if not before or before[-1] in ";&|(){}!\n" or _RESERVED_BEFORE_RE.search(before):
+            if not _argument_word(text, body, pos):
                 return None
             pos += len(char)
         elif char == "\n":
             pos += 1
             for delimiter, strip_tabs, quoted in heredocs:
-                close = _find_heredoc_close(text, pos, delimiter, strip_tabs, joins_continuations=not quoted)
+                close = _find_heredoc_close(text, pos, delimiter, strip_tabs, joins_continuations=not quoted,
+                                            strict=True)
                 if close is None or not _neutral(text, pos, close):
                     return None
                 charge(close - pos)
                 pos = close
             heredocs.clear()
-        elif char == "#" and text[pos - 1] in " \t\n;&|()":
+        elif char == "#" and text[pos - 1] == ")":
+            return None
+        elif char == "#" and text[pos - 1] in " \t\n;&|(":
             stop = text.find("\n", pos)
             if stop < 0 or not _neutral(text, pos, stop):
                 return None
@@ -561,6 +620,8 @@ def _skip_quoted(text: str, pos: int) -> int | None:
         return end if agrees else None
     if text.startswith("${", pos):
         return _brace_end(text, pos + 2)
+    if text.startswith("$[", pos):  # bash reads `$[ … ]` to its own `]`, a `)` inside too: off the list (RTMF1, RTMF4)
+        return None
     if text.startswith("$'", pos):
         match = _ANSI_C_RE.match(text, pos)
         return match.end() if match else None
@@ -593,7 +654,10 @@ def _double_quoted_end(text: str, pos: int) -> int | None:
             return pos + 1
         if char == "\\":
             pos += 2
-        elif char == "`" or (char == "$" and text.startswith(("$(", "${"), pos)):
+        elif text.startswith("${", pos):
+            if (pos := _brace_end(text, pos + 2, quoted=True)) is None:
+                return None
+        elif char == "`" or (char == "$" and text.startswith(("$(", "$["), pos)):
             if (pos := _skip_quoted(text, pos)) is None:
                 return None
         else:
@@ -601,8 +665,17 @@ def _double_quoted_end(text: str, pos: int) -> int | None:
     return None
 
 
-def _brace_end(text: str, pos: int) -> int | None:
-    """The offset after the ``}`` that closes the ``${`` before *pos*: a bare ``{`` nests, as bash counts it."""
+_BRACE_START_RE = re.compile(r"[A-Za-z0-9_#!@*?$-]")  # a name or special parameter, or the `#` / `!` prefix
+
+
+def _brace_end(text: str, pos: int, quoted: bool = False) -> int | None:
+    """The offset after the ``}`` that closes the ``${`` before *pos*: a bare ``{`` nests, as bash counts it. By a
+    closed list (round 3d): None unless a name or special parameter (or the ``#`` / ``!`` prefix) comes first, so a
+    funsub ``${ cmd; }`` or valsub ``${| cmd; }`` (bash 5.3, a command list whose comments and heredocs may hold a
+    ``}``) is untold (RTMF3); None for a ``$[`` (RTMF4) and, in double quotes (*quoted*), for a ``'`` or ``$'``, which
+    bash reads as a quote or as plain text by the operator."""
+    if not _BRACE_START_RE.match(text, pos):
+        return None
     depth = 1
     while pos < len(text):
         char = text[pos]
@@ -611,7 +684,9 @@ def _brace_end(text: str, pos: int) -> int | None:
             if depth == 0:
                 return pos + 1
             pos += 1
-        elif char in "\\'\"`" or (char == "$" and text.startswith(("$(", "${", "$'"), pos)):
+        elif quoted and (char == "'" or text.startswith("$'", pos)):
+            return None
+        elif char in "\\'\"`" or (char == "$" and text.startswith(("$(", "${", "$'", "$["), pos)):
             if (pos := _skip_quoted(text, pos)) is None:
                 return None
         else:
