@@ -217,18 +217,66 @@ def _body_expands(body: str) -> bool:
     return False
 
 
+def _bash_steps(text: str, start: int = 0, end: int | None = None, comments: bool = False):
+    """``_scan_shell``'s steps over ``text[start:end]`` (substitutions unquoted and in double quotes), each ``$(``
+    ending where bash ends it (CXMF1). The shared scanner counts only ``$(`` and ``)``, so a subshell's ``)`` ends
+    ``$( (pwd); echo ')' ; docker ps -q )`` early, and what follows reads as the word's own text. Where
+    :func:`substitution_end` ends a ``$(`` elsewhere (or the scanner cannot close it), the step runs to that end, and
+    the walk goes on after it in the quote state the ``$(`` was read in, as bash's does. Where that reading cannot
+    tell the end, the step keeps the scanner's: a caller that reads the text as arithmetic checks
+    :func:`substitution_end` itself."""
+    end = len(text) if end is None else end
+    pos, quote = start, None
+    while True:
+        for kind, i, j, state in _steps_from(text, pos, end, quote, comments):
+            if text.startswith("$(", i) and state != "'" and kind in ("subst", "char"):
+                bash = substitution_end(text, i)
+                if bash is not None and bash != j and bash <= end:
+                    yield "subst", i, bash, state
+                    pos, quote = bash, state
+                    break
+            yield kind, i, j, state
+        else:
+            return
+
+
+def _steps_from(text: str, pos: int, end: int, quote: str | None, comments: bool):
+    """``_scan_shell``'s steps from *pos* to *end*, read in the quote state *quote* (none, or a double quote): in
+    double quotes step by step as ``_scan_shell`` reads them (an escape, a substitution by the shared scanner's end,
+    the closing quote), then by ``_scan_shell`` itself."""
+    while quote is not None and pos < end:
+        charge(1)
+        char, step = text[pos], ("char", pos, pos + 1, quote)
+        if char == "\\" and pos + 1 < end:
+            step = ("esc", pos, pos + 2, quote)
+        elif char == '"':
+            step, quote = ("quote", pos, pos + 1, quote), None
+        elif char == "`" or text.startswith("$(", pos):
+            close = _scan_backtick_end(text, pos) if char == "`" else _scan_dollar_paren_end(text, pos)
+            step = step if close is None else ("subst", pos, close, quote)
+        yield step
+        pos = step[2]
+    if pos < end:
+        yield from _scan_shell(text, pos, end, subst="uq", comments=comments)
+
+
 def _evaluated(span: str) -> str:
     """The text of *span* as the arithmetic evaluator gets it: the word's quotes taken out as bash takes them out
     (single-quoted text as written, ``\\$``, ``\\```, ``\\"`` and ``\\\\`` resolved in double quotes, a backslash-newline
-    joined), each substitution the shell runs first kept as written, so that its body keeps its own quoting."""
+    joined), each substitution the shell runs first kept as written to bash's end (:func:`_bash_steps`), so that its
+    body keeps its own quoting. From a ``$(`` whose end bash's reading cannot tell, the rest is kept as written
+    (CXMF1, fail closed: :func:`_first_unlisted` finds no end there)."""
     out = []
-    for kind, i, j, quote in _scan_shell(span, subst="uq"):
+    for kind, i, j, quote in _bash_steps(span):
         if kind == "quote":
             continue
         if kind == "esc":
             char = span[i + 1]
             out.append("" if char == "\n" else char if quote is None or char in '$`"\\' else span[i:j])
             continue
+        if span.startswith("$(", i) and quote != "'" and (kind == "char" or substitution_end(span, i) is None):
+            out.append(span[i:])
+            break
         out.append(span[i:j])
     return "".join(out)
 
@@ -962,9 +1010,9 @@ def _code_spans(code: str) -> tuple:
 
 def _fetch_starts(text: str, start: int, end: int) -> list[tuple[int, int]]:
     """``(start, end)`` of the fetch substitutions in ``text[start:end]`` the shell runs (none in single quotes),
-    nested too."""
+    nested too, each body read to bash's end (:func:`_bash_steps`)."""
     found = []
-    for kind, i, j, _quote in _scan_shell(text, start, end, subst="uq", comments=True):
+    for kind, i, j, _quote in _bash_steps(text, start, end, comments=True):
         if kind == "subst":
             if _FETCH_OPEN_RE.match(text, i):
                 found.append((i, j))
@@ -1117,14 +1165,14 @@ def _span(text: str, start: int, opener: str, closer: str) -> tuple[int, int]:
 def _closing(text: str, start: int, opener: str, closer: str) -> int:
     """The offset of the *closer* that balances an *opener* just before *start*, or the end of *text*. A parenthesis
     closes where bash closes it (:func:`substitution_end`'s reading: a ``$((…))`` inside counts whole), and where that
-    reading cannot tell, the shared scanner's."""
+    reading cannot tell, the shared scanner's, with each ``$(`` in it read to bash's end (:func:`_bash_steps`)."""
     if opener == "(" and (end := _paren_end(text, start)) is not None:
         return end - 1
     ends, key = _ends(text), "scan" + opener  # the shared scanner's ends, apart from _bash_end's
     if (key, start) in ends:
         return ends[(key, start)]
     opened = [start]
-    for kind, i, _j, quote in _scan_shell(text, start, subst="uq", comments=True):
+    for kind, i, _j, quote in _bash_steps(text, start, comments=True):
         if kind != "char" or quote is not None or text[i] not in (opener, closer):
             continue
         if text[i] == opener:
@@ -1316,9 +1364,13 @@ def _line_words(text: str, words: list) -> list:
 def _frames(text: str, heads: dict) -> dict | None:
     """The structure each command start of *heads* stands in: a list of frames, outermost first, each
     ``(kind, [open, close])`` with kind ``(``, ``{``, ``function`` (a function body's brace), ``keyword`` (``if`` …
-    ``fi``, a loop … ``done``) or ``$`` (a substitution's body). None when the text does not balance."""
+    ``fi``, a loop … ``done``) or ``$`` (a substitution's body). None when the text does not balance, or when the
+    shared scanner ends a ``$(`` elsewhere than bash's reading (CXMF1: a declaration inside the body would read as
+    outside it)."""
     events = []  # (pos, order, action, kind): order 0 closes before a start is read, 2 opens after
     for kind, i, j, quote in _scan_shell(text, 0, subst="uq", comments=True):
+        if kind == "subst" and text.startswith("$(", i) and substitution_end(text, i) != j:
+            return None
         if kind == "subst":
             events += [(i, 2, "open", "$"), (j if j is not None else len(text), 0, "close", "$")]
         elif kind == "char" and quote is None and text[i] in "()":
@@ -1365,9 +1417,9 @@ def _runs_alone(text: str, words: list) -> bool:
 
 def _expansion_spans(text: str, start: int, end: int, assoc: _Associative) -> list[tuple[int, int]]:
     """``$(( … ))``, ``$[ … ]`` and the subscript of ``${NAME[…]}`` (NAME not associative) in ``text[start:end]``,
-    outside single quotes."""
+    outside single quotes, each ``$(`` body read to bash's end (:func:`_bash_steps`)."""
     spans, single = [], []
-    for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
+    for kind, i, j, quote in _bash_steps(text, start, end, comments=True):
         if kind == "subst":
             body = i + (1 if text[i] == "`" else 2)
             # `$((`: its end where bash ends it (the shared scanner stops at its first `)`). A `$((` bash reads as a
@@ -1415,18 +1467,25 @@ def _skip_blanks(text: str, pos: int) -> int:
 def _word_end(text: str, word_start: int, word_end: int) -> int:
     """The end of the word the shared scanner read as ``text[word_start:word_end]`` when each ``$(`` in it ends where
     bash ends it (:func:`substitution_end`): ``$( (true); x )`` and ``$((x) | y)`` are one word. A ``$(`` whose end
-    this reading cannot tell runs the word to the end of *text* (fail closed)."""
-    from approval.detection.patterns import _read_shell_word
-
-    pos = word_start
-    while (opened := text.find("$(", pos, word_end)) >= 0:
-        if (end := substitution_end(text, opened)) is None:
+    this reading cannot tell runs the word to the end of *text* (fail closed). The word is read by
+    :func:`_bash_steps`, each ``$(`` and backtick in double quotes one step too, so that after it the word goes on in
+    double quotes (CXMF1: the shared reader reads ``x="$( (pwd); echo '"' )" y[…]=1`` as one word, whose second half
+    is quoted); a ``${…}`` holds no break."""
+    if text.find("$(", word_start, word_end) < 0:
+        return word_end
+    braces = 0
+    for kind, i, _j, quote in _bash_steps(text, word_start):
+        if text.startswith("$(", i) and substitution_end(text, i) is None:
             return len(text)
-        if end > word_end:
-            word_end = end if end >= len(text) or text[end].isspace() or text[end] in ";&|<>()" else \
-                max(end, _read_shell_word(text, end)[1])
-        pos = end
-    return word_end
+        if kind != "char" or quote == "'":
+            continue
+        if text.startswith("${", i):
+            braces += 1
+        elif text[i] == "}" and braces:
+            braces -= 1
+        elif not braces and quote is None and (text[i].isspace() or text[i] in ";&|<>()"):
+            return i
+    return len(text)
 
 
 def _words(text: str, start: int) -> list[tuple[int, int, str]]:
