@@ -158,3 +158,33 @@ def test_the_assignment_values_fail_closed_after_an_untold_substitution():
 
     text = "x=\"$( case a in a) echo \"'\" ;; esac )\" y='$(docker ps -q)'"
     assert _assignment_values(text)[-1] == (text.index("y=") + 2, len(text))
+
+
+# The full approval set on the first fix found two regressions; these hold them (fix 3).
+_GREP_LINE = 'v=$(grep -o "[^\\"]*" f)'
+
+
+def test_a_long_chain_of_nested_substitutions_spends_budget_not_stack():
+    # The variants drop the backslash of `\"`, so there each later line's `$(` opens inside the quotes of the one
+    # before: 500 lines ran the scanner's recursion out (hardline T, "parser limit"). Now the budget runs out
+    # (the human-only prompt), as on b72f.
+    command = "\n".join([_GREP_LINE] * 500)
+    assert detect_hardline_command(command) == (False, None)
+    assert hardline_scan_incomplete(command)
+
+
+def test_a_substitution_only_a_variant_leaves_unclosed_is_not_failed_closed():
+    # Bash closes each `$(` here; only the variants that dropped the backslash read one as unclosed.
+    assert detect_remote_exec_command("\n".join([_GREP_LINE] * 3)) == (False, None)
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    # A quoted-delimiter heredoc body a data program reads runs nothing; an unquoted one still runs its `$(`.
+    ("cat <<'EOF' > NOTES.md\n- the form `$(` opens one\nEOF", False),
+    ("cat <<'EOF' > NOTES.md\n$( case a in a) echo ;; esac )\nEOF", False),
+    ("cat <<EOF > NOTES.md\n$( case a in a) echo ;; esac )\nEOF", True),
+])
+def test_a_quoted_data_heredoc_body_is_blank_to_the_untold_reading(text, found):
+    from approval.detection.arith_code import untold_in_scripts
+
+    assert untold_in_scripts(text) is found

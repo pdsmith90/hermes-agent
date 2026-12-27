@@ -61,6 +61,9 @@ CONDITIONAL_COMMANDS = [
     "[[ a =~ (a|b)# ]]; printf SECOND",
     "[\\\n[ a =~ (a)# ]]; printf SECOND",
 ]
+# The shared scanner ends this `$(` at the comment's `)`, bash at the last one: after it every walker may read the
+# rest in a quote state bash is not in, so the hardline scan counts as incomplete (hardening round 3, group (d)).
+UNTOLD_COMMENT_COMMAND = "echo $(printf hi; # )\nprintf bye)#; echo SECOND"
 PRESERVED_COMMANDS = (
     PROCESS_SUBSTITUTION_COMMANDS + ARITHMETIC_COMMANDS + EXPANSION_COMMANDS + EXTGLOB_COMMANDS
     + ASSIGNMENT_COMMANDS + CONDITIONAL_COMMANDS + BARE_ARITHMETIC_COMMANDS
@@ -135,6 +138,10 @@ def test_smart_guard_reviews_the_command_after_a_literal_hash(tmp_path, monkeypa
             result = check_all_command_guards(
                 submitted, "local", approval_callback=lambda *args: "deny",
             )
+            if command == UNTOLD_COMMENT_COMMAND:
+                # The scan is incomplete there: only a human may approve it, and the reviewer never sees it.
+                assert result.get("smart_approved") is None and not result["approved"] and not reviewed
+                continue
             assert result.get("smart_approved") is True
             assert len(reviewed) == 1
             expected = submitted if command in PRESERVED_COMMANDS else prefix + command
