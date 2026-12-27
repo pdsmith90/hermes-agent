@@ -105,5 +105,6 @@ def test_a_word_goes_on_in_double_quotes_after_a_substitution():
 def test_declaration_frames_are_not_read_where_the_ends_differ():
     from approval.detection.arith_code import _frames
 
-    assert _frames("x=$( (pwd); declare -A m ); m[1]=1", {0: "x=", 12: "declare"}) is None
+    # A subshell's `)` no longer ends the `$(` early (root fix round): a `case` pattern's `)` still does.
+    assert _frames("x=$( case a in a) declare -A m ;; esac ); m[1]=1", {0: "x=", 18: "declare"}) is None
     assert _frames("x=$(pwd); declare -A m; m[1]=1", {0: "x=", 10: "declare"}) is not None

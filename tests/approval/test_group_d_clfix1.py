@@ -79,6 +79,8 @@ def test_a_body_read_to_its_bash_end_blocks_a_spelled_fetch(command):
     ("$(echo ${x/)/y}; z) tail", len("$(echo ${x/)/y}; z)")),
     ("$(echo 'a)' \"b)\" `c`) tail", len("$(echo 'a)' \"b)\" `c`)")),
     ("$(echo $(nproc)) tail", len("$(echo $(nproc))")),
+    # A nested body the shared scanner now ends where bash does too (root fix round): no longer refused.
+    ("$(echo $( (1) ); x) tail", len("$(echo $( (1) ); x)")),
 ])
 def test_the_body_end_is_the_end_bash_reads(command, end):
     from approval.detection.arith_code import substitution_end
@@ -91,7 +93,6 @@ def test_the_body_end_is_the_end_bash_reads(command, end):
     "$(case 1 in 1) echo;; esac; x)",   # a case pattern's `)`
     "$(cat <<E\n)\nE\nx)",              # a heredoc body
     "$(echo `echo )`; x)",              # a backtick body read differently by the two scanners
-    "$(echo $( (1) ); x)",              # a nested body the command-start walker would end at `(1)`
 ])
 def test_a_body_whose_end_is_not_told_is_refused(command):
     from approval.detection.arith_code import substitution_end

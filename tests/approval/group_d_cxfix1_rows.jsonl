@@ -87,7 +87,7 @@
 {"tag": "cxe-f02-and-list", "cmd": "let \"n = $(printf x && docker ps -q)\"", "want": [false, true, "block", "block"]}
 {"tag": "cxe-f03-sub-semi-close", "cmd": "let \"n = $( (cat; ) <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
 {"tag": "cxe-f04-sub-bsnl-close", "cmd": "let \"n = $( (cat) \\\n<<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
-{"tag": "cxe-f05-sub-nl-close", "cmd": "let \"n = $( (cat)\n<<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f05-sub-nl-close", "cmd": "let \"n = $( (cat)\n<<< 'a[$(docker ps -q)]' )\"", "want": [false, false, "allow", "allow"]}
 {"tag": "cxe-f06-extglob-bsnl-mid", "cmd": "shopt -s extglob; let \"n = $(printf '%.0s%s' @\\\n(wc) 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
 {"tag": "cxe-f07-extglob-bsnl-before", "cmd": "shopt -s extglob; let \"n = $(printf '%.0s%s' \\\n@(wc) 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
 {"tag": "cxe-f08-dup-fd-then-word", "cmd": "let \"n = $(printf '%.0s%s' 2>&1 x 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
@@ -146,7 +146,7 @@
 {"tag": "k05-keep-nested-paren", "cmd": "(( (n = $( (wc -l < f) ) ) + 1 ))", "want": [false, false, "allow", "allow"]}
 {"tag": "k06-keep-dbracket", "cmd": "echo $[ $( (wc -l < f) ) + 1 ]", "want": [false, false, "allow", "allow"]}
 {"tag": "k07-keep-subscript", "cmd": "a[$( (wc -l < f) )]=1", "want": [false, false, "allow", "allow"]}
-{"tag": "k08-keep-dq-dparen", "cmd": "echo \"$(( $( (wc -l < f) ) + 1 ))\"", "want": [false, true, "block", "block"]}
+{"tag": "k08-keep-dq-dparen", "cmd": "echo \"$(( $( (wc -l < f) ) + 1 ))\"", "want": [false, false, "allow", "allow"]}
 {"tag": "k09-keep-dq-word", "cmd": "let \"n = $( (wc -l) < \"$f\" ) + 1\"", "want": [false, false, "allow", "allow"]}
 {"tag": "k10-keep-arith-in-sub", "cmd": "let n=$(echo $((1)); wc -l < f)", "want": [false, true, "block", "block"]}
 {"tag": "k11-keep-for", "cmd": "for (( i = $( (wc -l < f) ); i < 1; i++ )); do :; done", "want": [false, false, "allow", "allow"]}
