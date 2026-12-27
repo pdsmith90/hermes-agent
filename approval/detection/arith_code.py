@@ -1459,8 +1459,11 @@ def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
 
 @functools.lru_cache(maxsize=32)
 def written_untold(command: str) -> bool:
-    """:func:`untold_in_scripts` on *command* as written, its ``$'…'`` strings expanded."""
-    return untold_in_scripts(expand_ansi_c_quotes(command))
+    """:func:`untold_in_scripts` on *command* as written, its ``$'…'`` strings expanded, up to a heredoc body no line
+    ends: bash reads that body as data to the end of the text (a ``$(`` it leaves open is still untold)."""
+    text = expand_ansi_c_quotes(command)
+    cut = next((start - 1 for start, line, _end, _quoted in heredoc_bodies(text)[0] if line == len(text)), len(text))
+    return untold_in_scripts(text[:cut])
 
 
 def _assignment(text: str, start: int, end: int):
