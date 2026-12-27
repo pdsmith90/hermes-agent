@@ -90,6 +90,12 @@ def test_row_verdict(command, expected, monkeypatch):
     ("echo \"$( cat <<E\n(\nE)\"; echo \"\nE\n)\"", 6),
     ("echo \"$( cat <<E\nE\r\n)\nE\n)\"", 6),
     ("cat <<E\nE)\nE\n", 8),
+    # A line near the delimiter with only plain text after it: a reader that ended the body there would read that
+    # text as code, which hides nothing.
+    ("cat <<'EOF'\n\tEOF\nls; \"reboot\"\nEOF", None),
+    ("cat <<'EOF'\n\tEOF\nit's\nEOF\nrm -rf /", 12),
+    # The delimiter after bash's quote removal: `kill -9 '-1'`, single quotes kept inside double ones.
+    ("cat <<\"kill -9 '-1'\"\nnotes\nkill -9 '-1'", None),
     ("cat <<'E'\ndon't", 10),
     ("git commit -m \"$(cat <<'EOF'\nFix it\nEOF\n)\"", None),
     # bash keeps `\r` in the delimiter word: a CRLF heredoc ends at its `E\r` line.
@@ -156,6 +162,16 @@ def test_the_heredoc_reader_is_bash_exact(text, bodies, suspect):
     from approval.detection.parser_budget import heredoc_bodies
 
     assert heredoc_bodies(text) == (bodies, suspect)
+
+
+@pytest.mark.parametrize(("word", "delimiter"), [
+    ("EOF", "EOF"), ("'EOF'", "EOF"), ('"EOF"', "EOF"), ("\\EOF", "EOF"), ("E'O'F", "EOF"),
+    ("\"kill -9 '-1'\"", "kill -9 '-1'"), ("'a\"b'", 'a"b'), ('"a\\"b\\$c\\x"', 'a"b$c\\x'),
+])
+def test_the_heredoc_delimiter_is_read_after_quote_removal(word, delimiter):
+    from approval.detection.parser_budget import _unquote_word
+
+    assert _unquote_word(word) == delimiter
 
 
 def test_every_heredoc_body_is_taken_out_of_one_detection_source():
