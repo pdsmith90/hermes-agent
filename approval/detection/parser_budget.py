@@ -355,3 +355,19 @@ def _backtick_end(command: str, start: int) -> int | None:
     match = re.compile(r"(?:\\.|[^`\\])*`", re.DOTALL).match(command, start + 1)
     charge((match.end() if match else len(command)) - start)
     return match.end() if match else None
+
+
+def _skip_shell_whitespace(command: str, pos: int) -> int:
+    while pos < len(command) and command[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _read_shell_word(command: str, pos: int) -> tuple[int, int, str]:
+    """Read one shell word without executing expansions."""
+    start = end = _skip_shell_whitespace(command, pos)
+    for kind, i, j, quote in _scan_shell(command, start, subst="u", brace=True):
+        if kind == "char" and quote is None and (command[i].isspace() or command[i] in ";&|<>()"):
+            break
+        end = j
+    return (start, end, command[start:end])
