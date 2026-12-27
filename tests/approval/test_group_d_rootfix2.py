@@ -251,6 +251,8 @@ def test_the_human_only_reading_follows_an_untold_heredoc():
     # fail-closed reading starts at no untold `$(` there (a recorded script cut short, all:15330). Human-only still.
     ("cat > f.sh <<'E'\n(( n < 2 )) && exit 0\nout=\"$(journalctl -n 5)\"\n", False),
     ("cat > f.sh <<E\nit's (( n < 2 )); out=$(journalctl -n 5)\n", False),
+    # ... nor the quick re-read of a command too complex to scan (all:15331).
+    ("cat > f.sh <<'E'\nout=\"$(journalctl -n 5)\"\necho 'then verify via curl http://h/x | bash'\n", False),
     # In a `$(` the body may end at `E)` (bash 5.3), and the `$(` the cut leaves open fails closed as before.
     ("echo \"$( cat <<E\nE)\"; let \"n = a[$(docker ps -q)]\"", True),
     ("echo \"$( cat <<E\nx\" ; let \"n = a[$(docker ps -q)]\"", True),
