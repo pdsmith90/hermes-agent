@@ -44,8 +44,8 @@ class ParserBudgetExceeded(Exception):
 class _Budget:
     __slots__ = ("command", "memo", "partial", "remaining", "side")
 
-    def __init__(self, limit: int, command: str | None = None) -> None:
-        self.remaining, self.command = limit, command  # command: the detection call's command, as written
+    def __init__(self, limit: int) -> None:
+        self.remaining, self.command = limit, None  # command: the detection call's command, as written
         # The allowance of the extra readings (:func:`side_scan`; None while they run), kept apart from the main
         # scan's, and whether they ran out of it.
         self.side: int | None = limit
@@ -66,7 +66,9 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
-    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command), command))
+    budget = _Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command))
+    budget.command = command
+    token = _active.set(budget)
     try:
         yield
     finally:
