@@ -18,9 +18,10 @@ import re
 import shlex
 from typing import NamedTuple
 
+from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.parser_budget import (
-    _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
-from approval.detection.shell_heredoc import _find_heredoc_close, _mask_simple_quotes
+    _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo, written_commands)
+from approval.detection.shell_heredoc import _find_heredoc_close, _mask_simple_quotes, data_heredoc_bodies
 from approval.detection.variant_case import is_unmarked
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
@@ -365,8 +366,9 @@ def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
     state bash is not in, so its readings fail closed there. A ``$((`` the scanner closes as arithmetic is read by
     its parentheses, as bash reads it. Where :func:`substitution_end` cannot tell the end only because of text the
     scanner reads as bash does (:func:`_told_end`), the end is told. Without *unterminated*, a ``$(`` neither closes is
-    passed over. None when every ``$(`` ends where bash ends it."""
-    pending, found = [(0, len(text))], []
+    passed over. None when every ``$(`` ends where bash ends it. A quoted-delimiter heredoc body a data program reads
+    (:func:`shell_heredoc.data_heredoc_bodies`) runs nothing and is read as blank."""
+    text, pending, found = _blank_data_bodies(text), [(0, len(text))], []
     while pending:
         start, end = pending.pop()
         for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
@@ -388,7 +390,7 @@ def untold_in_scripts(text: str) -> bool:
     """Whether *text*, or a quoted string in it read as a script of its own (a ``-c`` payload, ``eval``'s words, the
     command a carrier runs), holds a ``$(`` :func:`untold_substitution` finds. In a quoted string only a ``$(`` the
     shared scanner closes counts: an unclosed one there is prose, or a payload bash refuses to parse."""
-    pending, first = [text], True
+    pending, first = [_blank_data_bodies(text)], True
     while pending:
         script = pending.pop()
         if untold_substitution(script, unterminated=first) is not None:
@@ -402,6 +404,15 @@ def untold_in_scripts(text: str) -> bool:
             elif "$(" in (body := script[opened:i]):
                 pending.append(re.sub(r'\\([$`"\\\n])', r"\1", body) if quote == '"' else body)
     return False
+
+
+def _blank_data_bodies(text: str) -> str:
+    """*text* with each quoted-delimiter heredoc body a data program reads (terminator line included) turned into
+    spaces, its line breaks kept, so offsets hold. An unquoted body still runs its substitutions: it stays."""
+    for start, end, quoted in data_heredoc_bodies(text) if "<<" in text else ():
+        if quoted:
+            text = text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+    return text
 
 
 _TOLD_STOP_RE = re.compile(r"""[\\'"`$()#<\n]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
@@ -1357,10 +1368,20 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
 def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
     """After a ``$(`` whose end the shared scanner may not read where bash ends it (:func:`untold_substitution`), the
     command starts and quotes of every walker may be wrong (CYMF2): the first *opener* after its ``(``, quotes ignored,
-    starts a span that runs to the end of *text* (fail closed); none without one."""
+    starts a span that runs to the end of *text* (fail closed); none without one. Inside a detection call, only when
+    a command it reads as written has such a ``$(`` (:func:`written_untold`): a variant that dropped a ``\\"``'s
+    backslash reads a ``$(`` as unclosed that bash closes."""
+    if (written := written_commands()) and not any(written_untold(command) for command in written):
+        return []
     if (untold := untold_substitution(text)) is None or (match := opener.search(text, untold + 2)) is None:
         return []
     return [(match.start(), len(text))]
+
+
+@functools.lru_cache(maxsize=32)
+def written_untold(command: str) -> bool:
+    """:func:`untold_in_scripts` on *command* as written, its ``$'…'`` strings expanded."""
+    return untold_in_scripts(expand_ansi_c_quotes(command))
 
 
 def _assignment(text: str, start: int, end: int):

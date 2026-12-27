@@ -42,10 +42,10 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "partial", "remaining", "side")
+    __slots__ = ("command", "memo", "partial", "remaining", "side")
 
-    def __init__(self, limit: int) -> None:
-        self.remaining = limit
+    def __init__(self, limit: int, command: str | None = None) -> None:
+        self.remaining, self.command = limit, command  # command: the detection call's command, as written
         # The allowance of the extra readings (:func:`side_scan`; None while they run), kept apart from the main
         # scan's, and whether they ran out of it.
         self.side: int | None = limit
@@ -66,7 +66,7 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
-    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command), command))
     try:
         yield
     finally:
@@ -75,6 +75,28 @@ def parser_budget(command: str):
 
 def active() -> _Budget | None:
     return _active.get()
+
+
+_written: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("approval_written_commands", default=())
+
+
+def reads_as_written(detector):
+    """Decorate ``detector(command, *args)``: while it runs, *command* is one of the call's commands as bash reads
+    them (:func:`written_commands`), for the readers it calls outside a parser budget (a carried command too)."""
+    def run(command: str, *args):
+        token = _written.set((*_written.get(), command))
+        try:
+            return detector(command, *args)
+        finally:
+            _written.reset(token)
+    return run
+
+
+def written_commands() -> tuple[str, ...]:
+    """The detection call's commands as written, not its normalized variants: its budget's, and each that
+    :func:`reads_as_written` holds; empty outside both."""
+    budget = _active.get()
+    return ((budget.command,) if budget is not None and budget.command is not None else ()) + _written.get()
 
 
 def side_scan(steps):
@@ -331,19 +353,48 @@ def _dollar_paren_end(command: str, start: int) -> int | None:
     parenthesis in a heredoc body or a comment, which bash reads apart), the first ``)`` that closes the ``$(`` when
     only ``$(`` and ``)`` count, as before. Neither reading tells bash's end there: ``arith_code.untold_substitution``
     finds such a ``$(``, and the hardline scan then counts as incomplete (fail closed). A ``$(`` or backtick inside
-    double quotes is read to its own end, as bash reads it: its quotes start afresh."""
-    depth = plain = 1
-    fallback = None
-    for kind, i, _, quote in _scan_shell(command, start + 2, subst="q"):
-        if kind == "char" and not quote:
-            closes = command[i] == ")"
-            depth += (command[i] == "(") - closes
-            if depth == 0:
-                return i + 1
-            if fallback is None:
-                plain += command.startswith("$(", i) - closes
-                fallback = i + 1 if plain == 0 else None
-    return fallback
+    double quotes is read to its own end, as bash reads it: its quotes start afresh. The ``$(`` bodies opened inside
+    double quotes are kept on a stack, not read by recursion, so a long chain of them (a ``"`` that a variant lost
+    turns every later line's ``$(`` into a nested one) costs budget, not stack depth."""
+    n, budget, levels, ends = len(command), active(), [], {}  # levels: the enclosing bodies; ends: each nested end
+    opened, pos, quote, depth, plain, fallback = start, start + 2, None, 1, 1, None
+    while True:
+        if pos < n:
+            if budget is not None:  # one unit per lexed char, as _scan_shell charges
+                budget.remaining -= 1
+                if budget.remaining < 0:
+                    raise ParserBudgetExceeded
+            char = command[pos]
+            if quote != "'" and char == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if char == quote or (quote is None and char in "'\""):
+                quote, pos = None if quote else char, pos + 1
+                continue
+            if quote == '"' and command.startswith("$(", pos):
+                if pos in ends:  # read before: its end, or its `$` as a plain char
+                    pos = ends[pos] or pos + 1
+                else:
+                    levels.append((opened, depth, plain, fallback))
+                    opened, pos, quote, depth, plain, fallback = pos, pos + 2, None, 1, 1, None
+                continue
+            if quote == '"' and char == "`":
+                pos = _scan_backtick_end(command, pos) or pos + 1
+                continue
+            if quote is not None or (depth := depth + (char == "(") - (char == ")")) != 0:
+                if quote is None and fallback is None:
+                    plain += command.startswith("$(", pos) - (char == ")")
+                    fallback = pos + 1 if plain == 0 else None
+                pos += 1
+                continue
+            end = pos + 1  # balanced
+        else:
+            end = fallback  # never balanced: the old end, or None (its `$` reads as a plain char, as _scan_shell's)
+        if not levels:
+            return end
+        ends[opened] = end
+        resume, (opened, depth, plain, fallback) = end or opened + 1, levels.pop()
+        pos, quote = resume, '"'
 
 
 def _scan_backtick_end(command: str, start: int) -> int | None:

@@ -18,7 +18,7 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import (
     _read_shell_word, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, _skip_shell_whitespace)
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
-from approval.detection.arith_code import untold_in_scripts
+from approval.detection.arith_code import untold_in_scripts, written_untold
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
@@ -2326,6 +2326,7 @@ def _carried_command_text(command: str) -> tuple[str, list[str]]:
     return (_splice(text, edits) if matters else command), unbalanced
 
 
+@_parser_budget.reads_as_written  # the command and each carried one: not a variant's reading (fix 3)
 def _detect_remote_exec(command: str, depth: int) -> tuple:
     for command_variant in _command_detection_variants(command, floors=True):
         command_lower = _lower_preserving_flags(command_variant)
@@ -2354,7 +2355,6 @@ def detect_remote_exec_command(command: str) -> tuple:
     (ssh, su, docker exec, ...) runs is read as a command of its own (_carried_command_text); one with a ``$(`` the
     walkers may misread (:func:`arith_code.untold_in_scripts`) is also read by :func:`_hardline_fallback`."""
     verdict = _detect_remote_exec(command, 0)
-    if not verdict[0] and untold_in_scripts(expand_ansi_c_quotes(command)) and (
-            found := _hardline_fallback(command, _REMOTE_EXEC_PATTERNS_COMPILED)):
-        verdict = (True, found + _FALLBACK_MATCH_SUFFIX)
+    if not verdict[0] and written_untold(command) and (f := _hardline_fallback(command, _REMOTE_EXEC_PATTERNS_COMPILED)):
+        verdict = (True, f + _FALLBACK_MATCH_SUFFIX)
     return verdict if verdict[0] else closed_list_as_written(command)  # CLMF3
