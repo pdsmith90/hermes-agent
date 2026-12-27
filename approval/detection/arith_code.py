@@ -19,8 +19,8 @@ import shlex
 from typing import NamedTuple
 
 from approval.detection.parser_budget import (
-    _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
-from approval.detection.shell_heredoc import _mask_simple_quotes
+    _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, memo)
+from approval.detection.shell_heredoc import _find_heredoc_close, _mask_simple_quotes
 from approval.detection.variant_case import is_unmarked
 
 # A fetch's command substitution: `$(curl`, `` `wget`` (a path before the name too).
@@ -35,6 +35,7 @@ _EVALUATING_DECLARATIONS = frozenset({"declare", "local", "typeset"})
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)(\[)?")
 _NAME_RE = re.compile(r"[A-Za-z_]\w*")
 _NAME_VALUE_RE = re.compile(r"([A-Za-z_]\w*)\+?=")
+_ASSIGNMENT_VALUE_RE = re.compile(r"(?<=[\w\]]=)|(?<=[\w\]]\+=)")  # where an assignment's value starts
 _SUBSCRIPT_REF_RE = re.compile(r"\$\{[#!]?([A-Za-z_]\w*)\[")
 # The characters taken out of a word before its text is read as arithmetic: more than bash takes out (it keeps a
 # backslash inside single quotes), which fails closed.
@@ -354,6 +355,121 @@ def substitution_end(text: str, start: int) -> int | None:
     nested bodies by. None where this reading cannot tell the end: a comment, a heredoc, ``case`` (its patterns end
     in ``)``), a backtick body holding a parenthesis, no end, or nesting too deep (fail closed)."""
     return _paren_end(text, start + 2)
+
+
+def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
+    """The offset of the first ``$(`` the shell runs (outside single quotes and comments, nested in ``$(…)`` and
+    backtick bodies too) whose end the shared scanner may not read where bash ends it: :func:`substitution_end` cannot
+    tell the end (a ``case``, a heredoc, a comment, a backtick holding a parenthesis), or tells another end than the
+    scanner, or neither closes it. After such a ``$(`` every walker built on the scanner may read the rest in a quote
+    state bash is not in, so its readings fail closed there. A ``$((`` the scanner closes as arithmetic is read by
+    its parentheses, as bash reads it. Where :func:`substitution_end` cannot tell the end only because of text the
+    scanner reads as bash does (:func:`_told_end`), the end is told. Without *unterminated*, a ``$(`` neither closes is
+    passed over. None when every ``$(`` ends where bash ends it."""
+    pending, found = [(0, len(text))], []
+    while pending:
+        start, end = pending.pop()
+        for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
+            if kind == "subst" and text[i] == "`":
+                pending.append((i + 1, j - 1))
+            elif quote != "'" and text.startswith("$(", i):
+                if kind == "subst" and text.startswith("$((", i) and _arithmetic_content(text, i, j):
+                    pending.append((i + 3, j - 2))
+                elif kind != "subst" or (substitution_end(text, i) != j and _told_end(text, i + 2) != j):
+                    if kind == "subst" or unterminated:
+                        found.append(i)  # the rest of this body is read no further: it starts no earlier one
+                        break
+                else:
+                    pending.append((i + 2, j - 1))
+    return min(found, default=None)
+
+
+def untold_in_scripts(text: str) -> bool:
+    """Whether *text*, or a quoted string in it read as a script of its own (a ``-c`` payload, ``eval``'s words, the
+    command a carrier runs), holds a ``$(`` :func:`untold_substitution` finds. In a quoted string only a ``$(`` the
+    shared scanner closes counts: an unclosed one there is prose, or a payload bash refuses to parse."""
+    pending, first = [text], True
+    while pending:
+        script = pending.pop()
+        if untold_substitution(script, unterminated=first) is not None:
+            return True
+        first, opened = False, 0
+        for kind, i, _j, quote in _scan_shell(script, subst="uq", comments=True):
+            if kind != "quote":
+                continue
+            if quote is None:
+                opened = i + 1
+            elif "$(" in (body := script[opened:i]):
+                pending.append(re.sub(r'\\([$`"\\\n])', r"\1", body) if quote == '"' else body)
+    return False
+
+
+_TOLD_STOP_RE = re.compile(r"""[\\'"`$()#<\n]|(?<![^\s;&|()])(?:case|esac)(?=[\s;&|()]|$)""")
+_RESERVED_BEFORE_RE = re.compile(r"(?<![\w-])(?:then|do|else|elif|if|while|until|time)\Z")
+_DELIMITER_RE = re.compile(r"""'([\w.-]+)'|"([\w.-]+)"|(\\?)([\w.-]+)""")  # a plain word, quoted whole or escaped
+
+
+def _told_end(text: str, pos: int) -> int | None:
+    """The end of the ``$(`` whose body starts at *pos* as bash reads it, through text the shared scanner reads with
+    no effect on what follows (:func:`_neutral`): a comment, a heredoc body, a backtick body, whose quotes and
+    parentheses balance; ``case`` and ``esac`` as argument words. None for a ``case`` or ``esac`` keyword, an
+    unterminated heredoc, any such text the scanner reads otherwise, and what :func:`substitution_end` cannot read."""
+    body, depth, heredocs = pos, 1, []
+    while match := _TOLD_STOP_RE.search(text, pos):
+        charge(match.start() - pos + 1)
+        pos, char = match.start(), match.group()
+        if char in ("case", "esac"):
+            before = text[body:pos].rstrip(" \t")
+            if not before or before[-1] in ";&|(){}!\n" or _RESERVED_BEFORE_RE.search(before):
+                return None
+            pos += len(char)
+        elif char == "\n":
+            pos += 1
+            for delimiter, strip_tabs, quoted in heredocs:
+                close = _find_heredoc_close(text, pos, delimiter, strip_tabs, joins_continuations=not quoted)
+                if close is None or not _neutral(text, pos, close):
+                    return None
+                charge(close - pos)
+                pos = close
+            heredocs.clear()
+        elif char == "#" and text[pos - 1] in " \t\n;&|()":
+            stop = text.find("\n", pos)
+            if stop < 0 or not _neutral(text, pos, stop):
+                return None
+            pos = stop
+        elif char == "<" and text.startswith("<<", pos) and not text.startswith("<<<", pos):
+            if (opener := _HEREDOC_RE.match(text, pos)) is None or (word := _DELIMITER_RE.fullmatch(opener[2])) is None:
+                return None  # a delimiter whose quote removal is not plain: not read here
+            heredocs.append((word[1] or word[2] or word[4], bool(opener[1]), word[4] is None or bool(word[3])))
+            pos = opener.end()
+        elif char == "`":
+            if (end := _scan_backtick_end(text, pos)) is None or not _neutral(text, pos + 1, end - 1):
+                return None
+            pos = end
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return None if heredocs else pos + 1
+            pos += 1
+        elif char == "<":
+            pos += 3 if text.startswith("<<<", pos) else 1
+        elif (pos := _skip_quoted(text, pos)) is None:
+            return None
+    return None
+
+
+def _neutral(text: str, start: int, end: int) -> bool:
+    """Whether the shared scanner, reading ``text[start:end]`` (text bash does not parse as code there), leaves no
+    quote open and balances its parentheses, so that it reads what follows as bash does."""
+    depth, quote = 0, None
+    for kind, i, _j, state in _scan_shell(text, start, end):
+        if kind == "quote":
+            quote = None if quote else text[i]
+        elif kind == "char" and state is None and text[i] in "()":
+            depth += 1 if text[i] == "(" else -1
+            if depth < 0:
+                return False
+    return depth == 0 and quote is None
 
 
 def _paren_end(text: str, pos: int) -> int | None:
@@ -1235,7 +1351,16 @@ def arithmetic_spans(text: str) -> list[tuple[int, int]]:
                     spans.append(subscript)
                 if name in integer and not text.startswith("(", word_end):  # a list is group (c)'s reading
                     spans.append((value, word_end))
-    return spans
+    return spans + _untold_rest(text, _MAY_EVALUATE_RE)
+
+
+def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
+    """After a ``$(`` whose end the shared scanner may not read where bash ends it (:func:`untold_substitution`), the
+    command starts and quotes of every walker may be wrong (CYMF2): the first *opener* after its ``(``, quotes ignored,
+    starts a span that runs to the end of *text* (fail closed); none without one."""
+    if (untold := untold_substitution(text)) is None or (match := opener.search(text, untold + 2)) is None:
+        return []
+    return [(match.start(), len(text))]
 
 
 def _assignment(text: str, start: int, end: int):
@@ -1455,7 +1580,7 @@ def _assignment_values(code: str) -> list[tuple[int, int]]:
                     break
                 continue
             values.append((assignment[2], word_end))
-    return values
+    return values + _untold_rest(code, _ASSIGNMENT_VALUE_RE)
 
 
 def _skip_blanks(text: str, pos: int) -> int:

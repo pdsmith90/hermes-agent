@@ -17,6 +17,7 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
+from approval.detection.arith_code import untold_in_scripts
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
@@ -397,12 +398,19 @@ def detect_hardline_command(command: str) -> tuple:
     and real-nesting limits refuse. A scan that runs out of its step budget refuses only when the
     linear :func:`_hardline_fallback` matches a rule; otherwise it returns (False, None) and
     :func:`detect_dangerous_command` reports it as a finding only a human may approve, once. A clean scan
-    whose extra sudo-listing readings ran out of their own allowance (``side_scan``) is incomplete the same way."""
+    whose extra sudo-listing readings ran out of their own allowance (``side_scan``) is incomplete the same way, and
+    so is one that holds a ``$(`` whose end the shared scanner may not read where bash ends it, in the command or in a
+    quoted string a carrier may run (:func:`arith_code.untold_in_scripts`): every walker may read the text after it in
+    a quote state bash is not in, so it is read as a budget trip is, and refuses only when :func:`_hardline_fallback`
+    matches."""
     complete = True
     try:
         with _parser_budget.parser_budget(command), _parser_budget.partial_scan() as partial:
             verdict = _detect_hardline_command(command)
-        complete = not (partial[0] and verdict[0] is False)
+            untold = verdict[0] is False and untold_in_scripts(expand_ansi_c_quotes(command))
+        complete = not (partial[0] and verdict[0] is False) and not untold
+        if untold and (fallback := _hardline_fallback(command)):
+            verdict = (True, fallback + _FALLBACK_MATCH_SUFFIX)
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
     except _parser_budget.ParserBudgetExceeded:
@@ -1441,9 +1449,12 @@ def _execution_flag_findings(command: str, source: str | None = None):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             executable = _deobfuscate_shell_word_for_detection(word)
-            tokens = _shell_segment_tokens(segment, start)
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
+            if family is None and executable_name not in _SHELL_NAMES and executable_name not in AWK_NAMES \
+                    and executable_name not in _READ_TOOL_EXEC_FLAGS:
+                continue  # no reading below takes its words: not tokenized (each start's rest of the segment)
+            tokens = _shell_segment_tokens(segment, start)
             if tokens is None:
                 if family is not None or executable_name in _READ_TOOL_EXEC_FLAGS:
                     yield (_MALFORMED_EXEC_DESCRIPTION, None)
@@ -2356,5 +2367,29 @@ def detect_remote_exec_command(command: str) -> tuple:
     first dangerous match, since detect_dangerous_command can report an earlier pattern first.
     Like the hardline and deny floors it reads the raw command too (``floors=True``): a heredoc
     body the dangerous-prompt layer drops as inert data still counts here. A command that a carrier
-    (ssh, su, docker exec, ...) runs is read as a command of its own (_carried_command_text)."""
-    return verdict if (verdict := _detect_remote_exec(command, 0))[0] else closed_list_as_written(command)  # CLMF3
+    (ssh, su, docker exec, ...) runs is read as a command of its own (_carried_command_text). After a ``$(`` whose
+    end the shared scanner may not read where bash ends it (:func:`arith_code.untold_in_scripts`), the rules also
+    run over the linear over-approximation of :func:`_hardline_fallback`."""
+    if (verdict := _detect_remote_exec(command, 0))[0]:
+        return verdict
+    if untold_in_scripts(expand_ansi_c_quotes(command)) and (found := _remote_exec_fallback(command)):
+        return (True, found + _FALLBACK_MATCH_SUFFIX)
+    return closed_list_as_written(command)  # CLMF3
+
+
+_FALLBACK_SEPARATOR_RE = re.compile(r"[;&|){}\n]|(?<!\$)\(")  # command starts that keep a `$(` whole
+
+
+def _remote_exec_fallback(command: str) -> str | None:
+    """The fetch-and-execute rule *command* may hold, read as :func:`_hardline_fallback` reads the hardline rules, and
+    with the separators alone turned into line breaks (a fetch substitution's ``$(`` kept: ``a) python3 -c "$(curl``)."""
+    for text in (command, expand_ansi_c_quotes(command), _normalize_command_for_detection(command)):
+        lowered = text.lower()
+        unquoted = lowered.replace("'", "").replace('"', "")
+        for variant in (lowered, _FALLBACK_COMMAND_START_RE.sub("\n", lowered), _FALLBACK_SEPARATOR_RE.sub("\n", lowered),
+                        unquoted, _FALLBACK_UNQUOTED_START_RE.sub("\n", unquoted),
+                        _FALLBACK_SEPARATOR_RE.sub("\n", unquoted)):
+            for pattern_re, description in _REMOTE_EXEC_PATTERNS_COMPILED:
+                if pattern_re.search(variant):
+                    return description
+    return None

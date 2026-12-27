@@ -326,13 +326,24 @@ def _scan_dollar_paren_end(command: str, start: int) -> int | None:
 
 
 def _dollar_paren_end(command: str, start: int) -> int | None:
-    depth = 1
-    for kind, i, _, quote in _scan_shell(command, start + 2):
+    """Every unquoted ``(`` of the body counts, so a subshell, ``$((…))``, ``<(…)`` and ``f()`` do not end the ``$(``
+    early: where the parentheses balance, this is bash's end. Where they never do (a ``case`` pattern's ``)``, a
+    parenthesis in a heredoc body or a comment, which bash reads apart), the first ``)`` that closes the ``$(`` when
+    only ``$(`` and ``)`` count, as before. Neither reading tells bash's end there: ``arith_code.untold_substitution``
+    finds such a ``$(``, and the hardline scan then counts as incomplete (fail closed). A ``$(`` or backtick inside
+    double quotes is read to its own end, as bash reads it: its quotes start afresh."""
+    depth = plain = 1
+    fallback = None
+    for kind, i, _, quote in _scan_shell(command, start + 2, subst="q"):
         if kind == "char" and not quote:
-            depth += command.startswith("$(", i) - (command[i] == ")")
+            closes = command[i] == ")"
+            depth += (command[i] == "(") - closes
             if depth == 0:
                 return i + 1
-    return None
+            if fallback is None:
+                plain += command.startswith("$(", i) - closes
+                fallback = i + 1 if plain == 0 else None
+    return fallback
 
 
 def _scan_backtick_end(command: str, start: int) -> int | None:
