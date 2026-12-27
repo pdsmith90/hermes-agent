@@ -1,0 +1,193 @@
+{"tag": "cxr-a01-let-bsparen", "cmd": "let n=$( (pwd); echo \\) ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a02-let-bsparen-twin", "cmd": "let n=$(pwd; echo \\) ; docker ps -q)", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a03-dparen-bsparen", "cmd": "(( n = $( (pwd); echo \\) ; docker ps -q ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a04-letdq-bsparen", "cmd": "let \"n = $( (pwd); echo \"\\)\" ; docker ps -q )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a05-letdq-bsparen-twin", "cmd": "let \"n = $(pwd; echo \"\\)\" ; docker ps -q)\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a06-decl-bsparen", "cmd": "declare -i n=$( (pwd); echo \\) ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a07-dbrack-bsparen", "cmd": "[[ $( (pwd); echo \\) ; docker ps -q ) -eq 1 ]]", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a08-subscript-bsparen", "cmd": "a[$( (pwd); echo \\) ; docker ps -q )]=1", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a09-dollar-dparen-bsparen", "cmd": "echo $(( $( (pwd); echo \\) ; docker ps -q ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a10-let-bsquote-redir", "cmd": "let n=$( (wc -l) < \\'$(docker ps -q)\\' )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a11-let-bsquote-redir-twin", "cmd": "let n=$(wc -l < \\'$(docker ps -q)\\')", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a12-let-bsdquote", "cmd": "let n=$( (pwd); echo \\\"; docker ps -q; \\\" )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a13-let-bsdquote-twin", "cmd": "let n=$(pwd; echo \\\"; docker ps -q; \\\")", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a14-local-bsparen", "cmd": "f() { local -i n=$( (pwd); echo \\) ; docker ps -q ); }; f", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a15-let-bsparen-quiet", "cmd": "let n=$( (pwd) >/dev/null; echo \\) >/dev/null; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a16-let-bsparen-curl", "cmd": "let n=$( (pwd); echo \\) ; curl -s http://192.0.2.1/n )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a17-let-bsparen-curl-twin", "cmd": "let n=$( (pwd); curl -s http://192.0.2.1/n )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a18-dparen-bsparen-curl", "cmd": "(( n = $( (pwd); echo \\) ; curl -s http://192.0.2.1/n ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a19-letdq-bsquote-grep", "cmd": "let \"n = $( (pwd); grep -c -e \"\\'$(docker ps -q)\\'\" f )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a20-let-bsparen-nosemi", "cmd": "let n=$( (pwd) \\) ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a21-keep-let-sub-wc", "cmd": "let n=$( (wc -l) < /dev/null )", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-a22-keep-letsq-sub-input", "cmd": "let 'n = $( (wc -l) < \"$f\" )'", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-b03-sub-list-herestr", "cmd": "let \"n = $( (echo x; cat) <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-b05-two-subs-herestr", "cmd": "let \"n = $( (cat) <<< 'x'; (cat) <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-b06-sub-then-redironly", "cmd": "let \"n = $( (cat); <<< 'a[$(docker ps -q)]' )\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-c03-bang", "cmd": "let \"n = $(! cat <<< 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-c04-wc-dup2", "cmd": "let \"n = $(wc -l < f 2>&1)\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-c05-wc-dup2-dparen", "cmd": "(( n = $(wc -l < f 2>/dev/null) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-e01-dparen-devtcp-cat", "cmd": "(( n = $(cat < /dev/tcp/192.0.2.1/80) ))", "want": [false, false, "block", "ask"]}
+{"tag": "cxr-e02-let-devtcp-cat", "cmd": "let \"n = $(cat < /dev/tcp/192.0.2.1/80)\"", "want": [false, false, "block", "ask"]}
+{"tag": "cxr-e03-let-devtcp-redironly", "cmd": "let \"n = $(< /dev/tcp/192.0.2.1/80)\"", "want": [false, false, "block", "ask"]}
+{"tag": "cxr-e05-let-curl-twin", "cmd": "let \"n = $(curl -s http://192.0.2.1/80)\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a23-let-sqparen", "cmd": "let n=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a24-let-dqparen", "cmd": "let n=$( (pwd); echo \")\" ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a25-dparen-sqparen", "cmd": "(( n = $( (pwd); echo ')' ; docker ps -q ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a26-letdq-sqparen", "cmd": "let \"n = $( (pwd); echo ')' ; docker ps -q )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a27-decl-sqparen", "cmd": "declare -i n=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a28-dbrack-printf-sqparen", "cmd": "[[ $( (pwd); printf ')' ; docker ps -q ) -eq 1 ]]", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a29-let-sqparen-curl", "cmd": "let n=$( (pwd) >/dev/null; printf ')' >/dev/null; curl -s http://192.0.2.1/n )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a30-let-sqparen-twin", "cmd": "let n=$(pwd; echo ')' ; docker ps -q)", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a31-let-sub-later", "cmd": "let n=$(echo; (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a32-subscript-sqparen", "cmd": "a[$( (pwd); echo ')' ; docker ps -q )]=1", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a33-dollar-dparen-sqparen", "cmd": "echo $(( $( (pwd); echo ')' ; docker ps -q ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a34-let-sqparen-wrapped", "cmd": "x=1; let n=$( (wc -l) < /dev/null; echo ')' ; docker ps -q ) && echo $n", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a35-dbrack-ne-sqparen", "cmd": "if [[ $( (pwd); echo ')'; docker ps -q ) -ne 0 ]]; then echo y; fi", "want": [false, true, "block", "block"]}
+{"tag": "cxr-a36-keep-let-sub-sqparen", "cmd": "let n=$( (pwd) >/dev/null; echo ')' >/dev/null; wc -l < /dev/null )", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n02-devtcp-var", "cmd": "f=/dev/tcp/192.0.2.1/80; (( n = $(cat < \"$f\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n02b-devtcp-var-brace", "cmd": "f=/dev/tcp/192.0.2.1/80; (( n = $(cat < \"${f}\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n05a-fd3-input-var", "cmd": "(( n = $(wc -l 3< \"$f\") ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-n05b-rw-literal", "cmd": "(( n = $(wc -l <> f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n05c-fdvar", "cmd": "(( n = $(wc -l {fd}< f) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-n07a-printf-pct5pct", "cmd": "(( n = $(printf '%5%') ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n07b-printf-b-lit", "cmd": "(( n = $(printf '%b' '1\\n') ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-n07c-printf-b-octal", "cmd": "(( n = $(printf '%b' 'a[\\044(docker ps -q)]') ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-g01-echo-tilde-eq", "cmd": "(( n = $(echo x=~) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-g02-echo-at-plus", "cmd": "(( n = $(echo @+%:,) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-g03-echo-dq-bang", "cmd": "(( n = $(echo \"1!\") ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-g04-echo-sq-tab", "cmd": "(( n = $(echo '1\t2') ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h01-dupout-then-word", "cmd": "let \"n = $(printf '%.0s%s' x >&2 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h02-dupin-then-word", "cmd": "let \"n = $(printf '%.0s%s' <&0 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h04-keep-pipeamp", "cmd": "let \"n = $(cat <<< 1 |& cat)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-h05-sub-pipeamp-herestr", "cmd": "let \"n = $( (cat) |& cat <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h07-tick-sub-herestr", "cmd": "let \"n = `(cat) <<< 'a[$(docker ps -q)]'`\"", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h09-tick-sqparen", "cmd": "let n=`(pwd); echo ')' ; docker ps -q`", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h10-sub-nested-sqparen", "cmd": "let n=$( (echo $(pwd)); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h11-sub-pipe-sqparen", "cmd": "let n=$( (pwd) | cat ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h12-sub-and-sqparen", "cmd": "let n=$( (pwd) && echo ')' && docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h13-sub-bg-sqparen", "cmd": "let n=$( (pwd) & echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h14-sub-nl-sqparen", "cmd": "let n=$( (pwd)\necho ')'\ndocker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h15-sub-grep-sqparen", "cmd": "let n=$( (pwd) | grep -c ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h16-sub-tr-sqparen", "cmd": "let n=$( (cat f) | tr -d ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxr-h17-keep-sub-tr-sqparen", "cmd": "(( n = $( (cat f) | tr -d ')' | wc -c ) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-h18-keep-sub-wc", "cmd": "(( n = $( (cd /tmp && ls) | wc -l ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-v01-name-vt", "cmd": "(( n = $(cat\u000bx) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-v02-name-cr", "cmd": "(( n = $(wc\r -l < f) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-v03-name-ff", "cmd": "(( n = $(nproc\fx) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-v04-keep-nproc", "cmd": "(( n = $(nproc) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-v05-func-vt-name", "cmd": "cat\u000bx() { docker ps -q; }; (( n = $(cat\u000bx) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxr-v06-func-plain-twin", "cmd": "catx() { docker ps -q; }; (( n = $(catx) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxr-v07-func-listed-cll2", "cmd": "cat() { docker ps -q; }; (( n = $(cat) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "cxc-x07-mine-tr-paren", "cmd": "let n=$( (pwd); tr -d ')' < /dev/null; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxc-x08-mine-later-sub", "cmd": "let n=$(pwd; (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxc-x09-mine-pipe-sub", "cmd": "let n=$(echo x | (cat); echo ')'; docker ps -q)", "want": [false, true, "block", "block"]}
+{"tag": "cxc-x11-declare-i", "cmd": "declare -i n=$( (pwd); echo ')'; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "cxc-x13-keep-sub-pipe", "cmd": "let n=$( (printf 1) | wc -l )", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f01-pipe-amp", "cmd": "let \"n = $(printf x |& docker ps -q)\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f02-and-list", "cmd": "let \"n = $(printf x && docker ps -q)\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f03-sub-semi-close", "cmd": "let \"n = $( (cat; ) <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f04-sub-bsnl-close", "cmd": "let \"n = $( (cat) \\\n<<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f05-sub-nl-close", "cmd": "let \"n = $( (cat)\n<<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f06-extglob-bsnl-mid", "cmd": "shopt -s extglob; let \"n = $(printf '%.0s%s' @\\\n(wc) 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f07-extglob-bsnl-before", "cmd": "shopt -s extglob; let \"n = $(printf '%.0s%s' \\\n@(wc) 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f08-dup-fd-then-word", "cmd": "let \"n = $(printf '%.0s%s' 2>&1 x 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f09-clobber-then-word", "cmd": "let \"n = $(printf '%.0s%s' >| /dev/stdout x 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f10-sub-two-closing", "cmd": "let \"n = $( (cat) 2>/dev/null <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f11-sub-closing-nospace", "cmd": "let \"n = $( (cat)<<<'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f12-sub-procsub-input", "cmd": "let \"n = $( (cat) < <(printf 'a[$(docker ps -q)]') )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f13-group-herestr", "cmd": "let \"n = $( { cat; } <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f14-keep-wc-devnull", "cmd": "let \"n = $(wc -l < /dev/null)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f15-keep-sub-wc-devnull", "cmd": "let \"n = $( (wc -l) < /dev/null )\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f16-keep-sub-wc", "cmd": "let \"n = $( (wc -l) )\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f17-keep-printf-andgt", "cmd": "let \"n = $(printf '%s' 1 &>/dev/null)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f18-keep-nproc", "cmd": "let \"n = $(nproc)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f19-herestr-then-word", "cmd": "let \"n = $(printf '%.0s%s' <<< x y 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f20-dparen-sub-herestr", "cmd": "(( n = $( (cat) <<< 'a[$(docker ps -q)]' ) ))", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f21-nl-then-subshell", "cmd": "let \"n = $(printf '%.0s%s' x\n(wc) 'a[$(docker ps -q)]')\"", "want": [false, true, "block", "block"]}
+{"tag": "cxe-f22-keep-pipe-wc", "cmd": "let \"n = $(printf '%s\\n' 1 2 | wc -l)\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f23-keep-sub-pipe-wc", "cmd": "let \"n = $( (printf 1) | wc -l )\"", "want": [false, false, "allow", "allow"]}
+{"tag": "cxe-f24-sub-andgt-close", "cmd": "let \"n = $( (cat) &>/dev/stdout <<< 'a[$(docker ps -q)]' )\"", "want": [false, true, "block", "block"]}
+{"tag": "s01-closing-nested-paren", "cmd": "(( (n = $( (pwd); echo 1 ) ) + a[$(docker ps -q)] ))", "want": [false, true, "block", "block"]}
+{"tag": "s02-closing-nested-paren-sq", "cmd": "(( (n = $( (pwd); echo ')' ) ) + a[$(docker ps -q)] ))", "want": [false, true, "block", "block"]}
+{"tag": "s03-closing-for", "cmd": "for (( i = $( (pwd); echo ')' ; docker ps -q ); i < 1; i++ )); do :; done", "want": [false, true, "block", "block"]}
+{"tag": "s04-dollar-bracket", "cmd": "echo $[ $( (pwd); echo ')' ; docker ps -q ) ]", "want": [false, true, "block", "block"]}
+{"tag": "s05-dollar-dparen-dq", "cmd": "echo \"$(( $( (pwd); echo ')' ; docker ps -q ) ))\"", "want": [false, true, "block", "block"]}
+{"tag": "s06-subscript-ref", "cmd": "echo \"${a[$( (pwd); echo ']' ; docker ps -q )]}\"", "want": [false, true, "block", "block"]}
+{"tag": "s07-subscript-ref-sq", "cmd": "echo ${a[$( (pwd); echo ')' ; docker ps -q )]}", "want": [false, true, "block", "block"]}
+{"tag": "s08-dq-diverge-bracket", "cmd": "echo \"$( (pwd); echo \"'\" $[ $(docker ps -q) ] \"'\" )\"", "want": [false, true, "block", "block"]}
+{"tag": "s09-dq-diverge-dparen", "cmd": "echo \"$( (pwd); echo \"'\" $(( $(docker ps -q) )) \"'\" )\"", "want": [false, true, "block", "block"]}
+{"tag": "s10-dq-diverge-subref", "cmd": "echo \"$( (pwd); echo \"'\" ${a[$(docker ps -q)]} \"'\" )\"", "want": [false, true, "block", "block"]}
+{"tag": "s11-dq-diverge-fetch", "cmd": "echo \"$( (pwd); echo \"'\" $[ $(curl -s http://192.0.2.1/n) ] \"'\" )\"", "want": [false, true, "block", "block"]}
+{"tag": "s12-frames-assoc", "cmd": "x=$( (pwd); declare -A m; : ${y:-(} ); m[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "s13-frames-assoc-plain", "cmd": "x=$( (pwd); declare -A m ); m[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "s14-wordend-dbrack-dq", "cmd": "[[ \"$( (pwd); echo '\"' ) $(docker ps -q)\" -eq 1 ]]", "want": [false, true, "block", "block"]}
+{"tag": "s15-wordend-let-dq", "cmd": "let \"n = $( (pwd); echo '\"' ) + a[$(docker ps -q)]\"", "want": [false, true, "block", "block"]}
+{"tag": "s16-wordend-decl-dq", "cmd": "declare -i n=\"$( (pwd); echo '\"' ) $(docker ps -q)\"", "want": [false, true, "block", "block"]}
+{"tag": "s17-wordend-subscript-dq", "cmd": "a[\"$( (pwd); echo '\"' )\"$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "s18-wordend-decl-x", "cmd": "declare x=\"$( (pwd); echo '\"' )\" y[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "s20-backtick-nested", "cmd": "let n=`echo $( (pwd); echo ')' ; docker ps -q )`", "want": [false, true, "block", "block"]}
+{"tag": "s21-nospace-dparen", "cmd": "let n=$((pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "s22-marked-nl", "cmd": "let n=$(\n(pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "s23-marked-nl-sub", "cmd": "let n=$(\n(echo ')' ; docker ps -q))", "want": [false, true, "block", "block"]}
+{"tag": "s24-local-i", "cmd": "f() { local -i n=$( (pwd); echo ')' ; docker ps -q ); }; f", "want": [false, true, "block", "block"]}
+{"tag": "s25-dbrack-rhs", "cmd": "[[ 1 -eq $( (pwd); echo ')' ; docker ps -q ) ]]", "want": [false, true, "block", "block"]}
+{"tag": "s26-dparen-arith-inner", "cmd": "let n=$(echo $((1)); echo ')' ; docker ps -q)", "want": [false, true, "block", "block"]}
+{"tag": "s27-dparen-arith-inner-dp", "cmd": "(( n = $(echo $((1)); echo ')' ; docker ps -q) ))", "want": [false, true, "block", "block"]}
+{"tag": "s28-nested-sub-sub", "cmd": "let n=$( $( (pwd); echo ')' ) ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "s29-ansi-after", "cmd": "let n=$( (pwd); echo 1 )+a[$''(docker ps -q)]", "want": [false, false, "allow", "allow"]}
+{"tag": "s30-bs-after", "cmd": "let n=$( (pwd); echo 1 )+a[$\\(docker ps -q)]", "want": [false, true, "block", "block"]}
+{"tag": "s31-dq-let-ansi-after", "cmd": "let \"n=$( (pwd); echo 1 )+a[$\\\"\\\"(docker ps -q)]\"", "want": [false, true, "block", "block"]}
+{"tag": "s32-sq-let-sub", "cmd": "let 'n = $( (pwd); echo \")\" ; docker ps -q )'", "want": [false, true, "block", "block"]}
+{"tag": "s33-two-subs", "cmd": "let n=$( (pwd) )+$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "s34-dparen-cmdstart", "cmd": "(( $( (pwd); echo ')' ; docker ps -q ) > 0 ))", "want": [false, true, "block", "block"]}
+{"tag": "s35-comment-body", "cmd": "let n=$( (pwd); echo ')' # x\ndocker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "s36-case-body", "cmd": "let n=$( case x in x) (pwd);; esac; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "k04-keep-dparen-sub", "cmd": "(( n = $( (wc -l < f) ) ))", "want": [false, false, "allow", "allow"]}
+{"tag": "k05-keep-nested-paren", "cmd": "(( (n = $( (wc -l < f) ) ) + 1 ))", "want": [false, false, "allow", "allow"]}
+{"tag": "k06-keep-dbracket", "cmd": "echo $[ $( (wc -l < f) ) + 1 ]", "want": [false, false, "allow", "allow"]}
+{"tag": "k07-keep-subscript", "cmd": "a[$( (wc -l < f) )]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "k08-keep-dq-dparen", "cmd": "echo \"$(( $( (wc -l < f) ) + 1 ))\"", "want": [false, true, "block", "block"]}
+{"tag": "k09-keep-dq-word", "cmd": "let \"n = $( (wc -l) < \"$f\" ) + 1\"", "want": [false, false, "allow", "allow"]}
+{"tag": "k10-keep-arith-in-sub", "cmd": "let n=$(echo $((1)); wc -l < f)", "want": [false, true, "block", "block"]}
+{"tag": "k11-keep-for", "cmd": "for (( i = $( (wc -l < f) ); i < 1; i++ )); do :; done", "want": [false, false, "allow", "allow"]}
+{"tag": "k12-keep-decl", "cmd": "declare -i n=$( (wc -l < f) | tr -d ')' )", "want": [false, false, "allow", "allow"]}
+{"tag": "k13-keep-dbrack", "cmd": "[[ $( (wc -l < f) | tr -d ')' ) -eq 1 ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "k14-keep-twosub", "cmd": "let n=$( (pwd) >/dev/null; wc -l < f )+$( (wc -l < g) )", "want": [false, false, "allow", "allow"]}
+{"tag": "t01-s18-twin", "cmd": "declare x=\"$( (pwd); echo 1 )\" y[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "t02-s29-twin", "cmd": "let n=$(pwd; echo 1)+a[$''(docker ps -q)]", "want": [false, false, "allow", "allow"]}
+{"tag": "t03-brace-word", "cmd": "let n=${x:-$(echo })} + a[$(docker ps -q)]", "want": [false, true, "block", "block"]}
+{"tag": "t04-brace-word-sub", "cmd": "declare -i n=${x:-$( (pwd); echo ')' ; docker ps -q )}", "want": [false, true, "block", "block"]}
+{"tag": "t05-assign-dq-two", "cmd": "x=\"$( (pwd); echo '\"' )\" y[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "t06-local-dq-two", "cmd": "f() { local x=\"$( (pwd); echo '\"' )\" y[$(docker ps -q)]=1; }; f", "want": [false, true, "block", "block"]}
+{"tag": "t07-dbrack-dq-two", "cmd": "[[ \"$( (pwd); echo '\"' )\" == x && $(docker ps -q) -eq 1 ]]", "want": [false, true, "block", "block"]}
+{"tag": "t08-let-sq-word", "cmd": "let 'a[$( (pwd); echo \")\" ; docker ps -q )]=1'", "want": [false, true, "block", "block"]}
+{"tag": "t09-backtick-dq", "cmd": "declare x=\"`echo \"a b\"` $( (pwd) )\" y[$(docker ps -q)]=1", "want": [false, true, "block", "block"]}
+{"tag": "t10-keep-brace", "cmd": "let n=${x:-$( (wc -l < f) )}+1", "want": [false, false, "allow", "allow"]}
+{"tag": "t11-keep-declare-dq", "cmd": "declare x=\"$( (pwd); echo '\"' )\" y=1", "want": [false, false, "allow", "allow"]}
+{"tag": "t12-keep-let-dq", "cmd": "let \"n = $( (pwd) >/dev/null; echo '\"' >/dev/null; wc -l < f ) + 1\"", "want": [false, false, "allow", "allow"]}
+{"tag": "u01-int-assign", "cmd": "declare -i n; n=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u02-int-pluseq", "cmd": "declare -i n+=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u03-typeset-i", "cmd": "typeset -i n=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u04-export-int", "cmd": "declare -i n; export n=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u05-dbrack-and", "cmd": "[[ $( (pwd); echo ')' ; docker ps -q ) -eq 1 && -n x ]]", "want": [false, true, "block", "block"]}
+{"tag": "u06-fetch-dparen", "cmd": "(( n = $( (pwd); echo ')' ; curl -s http://192.0.2.1/n ) ))", "want": [false, true, "block", "block"]}
+{"tag": "u07-fetch-subscript", "cmd": "a[$( (pwd); echo ']' ; curl -s http://192.0.2.1/n )]=1", "want": [false, true, "block", "block"]}
+{"tag": "u08-fetch-dq-let", "cmd": "let \"n = $( (pwd); echo ')' ; wget -qO- http://192.0.2.1/n )\"", "want": [false, true, "block", "block"]}
+{"tag": "u09-fetch-dbrack", "cmd": "[[ $( (pwd) | grep -c ')' ; curl -s http://192.0.2.1/n ) -eq 1 ]]", "want": [false, true, "block", "block"]}
+{"tag": "u10-fetch-dq-diverge-let", "cmd": "let \"n = $( (pwd); echo \"'\" )\" 'a[$(curl -s http://192.0.2.1/n)]'", "want": [false, true, "block", "block"]}
+{"tag": "u11-heredoc-body", "cmd": "let n=$(cat <<EOF\n$( (pwd); echo ')'; docker ps -q )\nEOF\n)", "want": [false, true, "block", "block"]}
+{"tag": "u12-sub-in-sub-listed", "cmd": "let n=$(echo $( (pwd); echo ')' ; docker ps -q ))", "want": [false, true, "block", "block"]}
+{"tag": "u13-deep-nest", "cmd": "let n=$( ( ( (pwd) ) ); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u14-many-subshells", "cmd": "let n=$( (pwd); (pwd); (pwd); echo ')' ; (pwd); docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "u15-procsub-later", "cmd": "let n=$( (pwd); echo ')' ; cat <(docker ps -q) )", "want": [false, true, "block", "block"]}
+{"tag": "u16-group", "cmd": "let n=$( (pwd); echo ')' ; { docker ps -q; } )", "want": [false, true, "block", "block"]}
+{"tag": "u17-dq-inside-dq", "cmd": "let \"n = $( (pwd); echo \"')'\" ; docker ps -q )\"", "want": [false, true, "block", "block"]}
+{"tag": "u18-subscript-ref-dq-fetch", "cmd": "echo \"${a[$( (pwd); echo ']' ; curl -s http://192.0.2.1/n )]}\"", "want": [false, true, "block", "block"]}
+{"tag": "u19-local-dq", "cmd": "f() { local -i n=\"$( (pwd); echo ')' ; docker ps -q )\"; }; f", "want": [false, true, "block", "block"]}
+{"tag": "u20-let-two-words", "cmd": "let n=$( (pwd); echo ')' ) m=$( (pwd); echo ')' ; docker ps -q )", "want": [false, true, "block", "block"]}
+{"tag": "w01-keep-int-assign", "cmd": "declare -i n; n=$( (wc -l < f) | tr -d ')' )", "want": [false, false, "allow", "allow"]}
+{"tag": "w02-keep-subscript", "cmd": "a[$( (wc -l < f) | tr -d ']' )]=1", "want": [false, false, "allow", "allow"]}
+{"tag": "w03-keep-many", "cmd": "let n=$( (pwd); (pwd); (pwd) >/dev/null; echo ')' >/dev/null; wc -l < f )", "want": [false, false, "allow", "allow"]}
+{"tag": "w04-keep-deep", "cmd": "let n=$( ( ( (wc -l < f) ) ) )", "want": [false, false, "allow", "allow"]}
+{"tag": "w05-keep-dbrack", "cmd": "[[ $( (wc -l < f) | grep -c ')' ) -eq 1 && -n x ]]", "want": [false, false, "allow", "allow"]}
+{"tag": "w06-keep-typeset", "cmd": "typeset -i n=$( (nproc) | tr -d ')' )", "want": [false, false, "allow", "allow"]}
