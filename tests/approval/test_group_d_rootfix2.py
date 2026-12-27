@@ -249,8 +249,8 @@ def test_the_human_only_reading_follows_an_untold_heredoc():
 @pytest.mark.parametrize(("command", "remote_exec"), [
     # Bash reads a body no line ends as data to the end of the text: nothing in it runs, so the fetch floor's
     # fail-closed reading starts at no untold `$(` there (a recorded script cut short, all:15330). Human-only still.
-    ("cat > f.sh <<'E'\nnow=$(( $(date +%s) ))\nlet \"n = a[$(docker ps -q)]\"\n", False),
-    ("cat > f.sh <<E\nit's $(( $(date +%s) ))\n", False),
+    ("cat > f.sh <<'E'\n(( n < 2 )) && exit 0\nout=\"$(journalctl -n 5)\"\n", False),
+    ("cat > f.sh <<E\nit's (( n < 2 )); out=$(journalctl -n 5)\n", False),
     # In a `$(` the body may end at `E)` (bash 5.3), and the `$(` the cut leaves open fails closed as before.
     ("echo \"$( cat <<E\nE)\"; let \"n = a[$(docker ps -q)]\"", True),
     ("echo \"$( cat <<E\nx\" ; let \"n = a[$(docker ps -q)]\"", True),
