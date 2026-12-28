@@ -342,25 +342,8 @@ def heredoc_bodies(command: str) -> tuple[list[tuple[int, int, int, bool]], int 
             i = skipped[0]
             continue
         if frame[0] is None:
-            if char == "#" and (_is_shell_comment_start(command, i) or command[i - 1] == ")" and i != word_end
-                                and not _escaped(command, i - 1)):
-                i = command.find("\n", i)
-                i = n if i < 0 else i
-                continue
-            if char == "'":
-                end = command.find("'", i + 1)
-                i = n if end < 0 else end + 1
-                continue
-            if command.startswith("<<<", i):
-                i += 3
-                continue
-            if command.startswith("<<", i):
-                if frame[2] or (match := _opener_match(command, i)) is None:
-                    doubts.append(i)
-                    i += 2
-                    continue
-                strip, word, i = match
-                pending.append((_unquote_word(word), strip, any(c in word for c in "'\"\\")))
+            if (step := _code_step(command, i, frame, word_end, pending, doubts)) is not None:
+                i = step
                 continue
             if char == "\n" and pending:
                 for delimiter, strip_tabs, quoted in pending:
@@ -373,12 +356,6 @@ def heredoc_bodies(command: str) -> tuple[list[tuple[int, int, int, bool]], int 
                         suspect = body[0]
                 pending.clear()
                 continue
-            if command.startswith("[[", i) and command[i + 2:i + 3] in (" ", "\t", "\n") and (
-                    i == 0 or command[i - 1] in " \t\n;&|("):
-                frame[2] = True
-            elif frame[2] and command.startswith("]]", i) and command[i - 1] in " \t" and (
-                    i + 2 == n or command[i + 2] in " \t\n;&|)"):
-                frame[2] = False
         if char == "$" and command.startswith("(", i + 1):
             frames.append([None, [], False])
             i += 2
@@ -395,6 +372,36 @@ def heredoc_bodies(command: str) -> tuple[list[tuple[int, int, int, bool]], int 
                 word_end = i + 1
         i += 1
     return bodies, min(doubts + ([] if suspect is None else [suspect]), default=None)
+
+
+def _code_step(command: str, i: int, frame: list[Any], word_end: int, pending: list, doubts: list) -> int | None:
+    """One step of :func:`heredoc_bodies` at *i* in unquoted code: the offset after a comment, a single-quoted
+    string, a ``<<<`` or a heredoc opener (queued in *pending*; a ``<<`` it cannot place goes to *doubts*), else None.
+    It tracks ``[[ … ]]`` in *frame*. After the ``)`` that ends at *word_end* a ``#`` continues the word."""
+    char, n = command[i], len(command)
+    if char == "#" and (_is_shell_comment_start(command, i) or command[i - 1] == ")" and i != word_end
+                        and not _escaped(command, i - 1)):
+        end = command.find("\n", i)
+        return n if end < 0 else end
+    if char == "'":
+        end = command.find("'", i + 1)
+        return n if end < 0 else end + 1
+    if command.startswith("<<<", i):
+        return i + 3
+    if command.startswith("<<", i):
+        if frame[2] or (match := _opener_match(command, i)) is None:
+            doubts.append(i)
+            return i + 2
+        strip, word, end = match
+        pending.append((_unquote_word(word), strip, any(c in word for c in "'\"\\")))
+        return end
+    if command.startswith("[[", i) and command[i + 2:i + 3] in (" ", "\t", "\n") and (
+            i == 0 or command[i - 1] in " \t\n;&|("):
+        frame[2] = True
+    elif frame[2] and command.startswith("]]", i) and command[i - 1] in " \t" and (
+            i + 2 == n or command[i + 2] in " \t\n;&|)"):
+        frame[2] = False
+    return None
 
 
 def _opener_match(command: str, i: int) -> tuple[bool, str, int] | None:
