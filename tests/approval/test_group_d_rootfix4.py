@@ -135,10 +135,14 @@ def test_the_shell_heredoc_scan_joins_a_split_operator(text, parsed):
     assert _parse_joined_operator(text, 4) == parsed
 
 
-def test_the_shell_heredoc_scan_does_not_read_a_split_here_string():
+def test_the_shell_heredoc_scan_reads_a_split_here_string_as_one():
     from approval.detection.shell_heredoc import _scan_heredoc_command_unit
 
-    assert _scan_heredoc_command_unit("cat <\\\n<<x\nhi", 0)[2] is True
+    # Fix commit: a split `<<<` is a here-string (it was an unknown operator in the tests commit).
+    assert _scan_heredoc_command_unit("cat <\\\n<<x\nhi", 0)[1:3] == ([], False)
+    # The readers that take body text out read no split opener (split=False), as before round 4.
+    assert _scan_heredoc_command_unit("cat <\\\n<'E'\nx\nE\n", 0, split=False)[1] == []
+    assert _scan_heredoc_command_unit("cat <\\\n<'E'\nx\nE\n", 0)[1] == [("E", False, True, 4)]
 
 
 def test_the_untold_readers_do_not_read_a_split_opener():
@@ -202,3 +206,35 @@ def test_construct_end_charges_the_parser_budget(monkeypatch):
     monkeypatch.setattr(parser_budget, "charge", calls.append)
     assert parser_budget._construct_end("x ${a b", 4, "{", None) == (7, False)
     assert calls == [3]
+
+
+def test_a_split_opener_joins_only_as_far_as_its_word(monkeypatch):
+    from approval.detection import parser_budget
+
+    calls = []
+    monkeypatch.setattr(parser_budget, "charge", calls.append)
+    command = "cat " + "<\\\n<E " * 500 + "\nE\n"
+    assert parser_budget._opener_match(command, 4) == (False, "E", 9)
+    assert sum(calls) < 200  # the window, not the 3,000-character line
+
+
+@pytest.mark.parametrize(("text", "nested"), [
+    ("$(( $(cat <<E\nx\nE\n) ))", True), ("$(( $(cat <\\\n<E\nx\nE\n) ))", True),
+    ("$(( $(cat <\\\n<<x) ))", False), ("$(( 1 <\\\n< 2 ))", False),
+])
+def test_a_split_opener_in_arithmetic_is_unplaced(text, nested):
+    from approval.detection.parser_budget import _nested_opener, heredoc_bodies
+
+    assert _nested_opener(text, 2, len(text)) is nested
+    assert heredoc_bodies(text) == ([], 0 if nested else None)
+
+
+def test_a_text_with_a_split_opener_has_no_body_masked():
+    from approval.detection.arith_code import _nonrunner_bodies
+    from approval.detection.shell_heredoc import data_heredoc_bodies, strip_inert_heredoc_bodies
+
+    command = "cat <\\\n<'E'\nchmod -R 777 /etc\nE\n"
+    assert data_heredoc_bodies(command) == []
+    assert _nonrunner_bodies(command) == []
+    assert strip_inert_heredoc_bodies(command) == command
+    assert data_heredoc_bodies("cat <<'E'\nchmod -R 777 /etc\nE\n") != []

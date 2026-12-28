@@ -17,7 +17,7 @@ import bisect
 import re
 
 from approval.detection.bash_reader import first_foreign_command
-from approval.detection.parser_budget import near_terminator
+from approval.detection.parser_budget import joined_angles, joined_opener, near_terminator, opener_text
 
 # Non-shell interpreters whose quoted heredoc bodies are data for THAT interpreter; optional
 # VAR=... assignments, ``env`` and a path prefix allowed. Narrow on purpose: unmatched = visible.
@@ -133,6 +133,17 @@ def _parse_heredoc_operator(command: str, index: int):
     return cursor, "".join(delimiter), strip_tabs, quoted
 
 
+def _parse_joined_operator(command: str, index: int):
+    """:func:`_parse_heredoc_operator` on the opener at *index*, its backslash-newlines joined as bash joins them before
+    it reads the operator (round 3d, RT3MF3: ``<\\⏎<'E'``, ``<<\\⏎-E``, ``<<E\\⏎F``); the end is an offset in *command*."""
+    if command.startswith("<<", index) and (parsed := _parse_heredoc_operator(command, index)) is not None:
+        return parsed
+    parsed, keep = joined_opener(command, index, lambda text: _parse_heredoc_operator(text, 0))
+    if parsed is None or parsed[0] == 0:
+        return None
+    return (keep[parsed[0] - 1] + 1, *parsed[1:])
+
+
 def _is_fd_redirect_ampersand(command: str, index: int) -> bool:
     """Return whether ``&`` at ``index`` belongs to ``>&``/``<&``/``&>`` redirection."""
     before = command[index - 1] if index else ""
@@ -140,14 +151,15 @@ def _is_fd_redirect_ampersand(command: str, index: int) -> bool:
     return before in "<>" or after == ">"
 
 
-def _scan_heredoc_command_unit(command: str, start: int):
+def _scan_heredoc_command_unit(command: str, start: int, split: bool = True):
     """Scan one logical command.
 
     Return ``(end, specs, unknown_operator, operators, owner_start)``: each spec is
     ``(delimiter, strip_tabs, quoted, opener_index)``; ``operators`` lists every unquoted
     ``(index, operator)`` (``;``, ``|``, ``|&``, ``||``, ``&``, ``&&``) so a caller can find the
     simple command that owns each heredoc and the pipeline its output feeds. ``owner_start`` is
-    where the simple command owning the FIRST heredoc begins.
+    where the simple command owning the FIRST heredoc begins. Without *split*, a ``<\\⏎<`` is no opener, as before
+    round 3d's RT3MF3: the readers that take body text out (masking, data bodies, word spans) read only what they did.
     """
     cursor = start
     quote = None
@@ -175,11 +187,16 @@ def _scan_heredoc_command_unit(command: str, start: int):
             cursor += 1
         elif command.startswith("<<<", cursor):
             cursor += 3
-        elif command.startswith("<<", cursor):
-            parsed = _parse_heredoc_operator(command, cursor)
-            if parsed is None:
+        elif (angles := joined_angles(command, cursor) if split and char == "<" else
+              (2 if command.startswith("<<", cursor) else 0, cursor + 2))[0] > 1:
+            # `<<`, or with *split* `<\⏎<` as bash joins it (round 3d, RT3MF3); a split `<<<` is a here-string
+            parsed = None if angles[0] != 2 else (
+                _parse_joined_operator(command, cursor) if split else _parse_heredoc_operator(command, cursor))
+            if angles[0] == 3:
+                cursor = angles[1]
+            elif parsed is None:
                 unknown_operator = True
-                cursor += 2
+                cursor = angles[1]
             else:
                 opener_index = cursor
                 cursor, delimiter, strip_tabs, quoted = parsed
@@ -245,7 +262,7 @@ def iter_heredoc_bodies(command: str):
     are visible); ``body`` joins that line's heredoc bodies without terminator lines. Stops at the
     first unparsable or unterminated heredoc: callers use this to scan MORE text, never less.
     """
-    if "<<" not in command:
+    if not opener_text(command):
         return
     command_start = 0
     while command_start < len(command):
@@ -272,11 +289,12 @@ def iter_heredoc_bodies(command: str):
 def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
     """``(start, end)`` of every heredoc body, quoted delimiter or not, without its terminator line.
     ``None`` when an opener cannot be parsed or a body is unterminated: the caller cannot tell the
-    command's words from body text then."""
+    command's words from body text then. A ``<\\⏎<`` is no opener here (``split=False``, round 3d RT3MF3)."""
     spans: list[tuple[int, int]] = []
     command_start = 0 if "<<" in command else len(command)
     while command_start < len(command):
-        command_end, specs, unknown_operator, _operators, _owner = _scan_heredoc_command_unit(command, command_start)
+        command_end, specs, unknown_operator, _operators, _owner = _scan_heredoc_command_unit(
+            command, command_start, split=False)
         if unknown_operator:
             return None
         body_cursor = command_end + 1
@@ -294,7 +312,8 @@ def _inert_heredoc_body_ranges(
         command: str, consumer_re: re.Pattern = _INERT_HEREDOC_CONSUMER_RE) -> list[tuple[int, int]]:
     """``(start, end)`` of every provably inert body incl. its terminator line (see module
     docstring); empty when any ``<<`` is unknown or unterminated, so nothing is masked."""
-    # Runs on every terminal call: skip the state machine when no '<<' exists; stop past the last.
+    # Runs on every terminal call: skip the state machine when no '<<' exists; stop past the last. A `<\⏎<` is no
+    # opener here (`split=False`, round 3d RT3MF3): masking takes out only what it did before the split was read.
     if "<<" not in command:
         return []
     last_opener_index = command.rfind("<<")
@@ -302,7 +321,7 @@ def _inert_heredoc_body_ranges(
     command_start = 0
     while command_start <= last_opener_index:
         command_end, specs, unknown_operator, operators, _owner_start = _scan_heredoc_command_unit(
-            command, command_start)
+            command, command_start, split=False)
         if unknown_operator:
             return []
         if not specs:
@@ -459,9 +478,11 @@ def data_heredoc_bodies(command: str) -> list[tuple[int, int, bool]]:
     Empty past an unparsable or unterminated heredoc."""
     # Pass 1: each heredoc line's (owner, end of its last body, bodies, write targets or None when it is no data unit).
     units: list[tuple[int, int, list[tuple[int, int, bool]], list[str] | None]] = []
+    # A `<\⏎<` is no opener here (`split=False`, round 3d RT3MF3): no body is taken for data that was not before.
     command_start = 0 if "<<" in command else len(command)
     while command_start < len(command):
-        command_end, specs, unknown_operator, operators, owner = _scan_heredoc_command_unit(command, command_start)
+        command_end, specs, unknown_operator, operators, owner = _scan_heredoc_command_unit(
+            command, command_start, split=False)
         if unknown_operator:
             break
         if not specs:

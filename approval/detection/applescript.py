@@ -32,6 +32,7 @@ LLM about them, and a human answer covers this one command (no session/always gr
 import re
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.parser_budget import detection_sources
 
 OSASCRIPT_RISKY_DESCRIPTION = (
     "AppleScript can close or quit apps without saving, delete or move files, "
@@ -83,8 +84,12 @@ def classify_osascript(text: str) -> set[str]:
     read-only program. The raw text, the ``$'...'``-decoded text (``$'\\157sascript'`` runs
     osascript) and each one backslash-newline-joined are read and the findings united: joining is
     how the shell reads ``osa\\<newline>script``, but a quoted heredoc body keeps its bytes, so
-    joining there could forge a terminator. A variant only adds findings."""
+    joining there could forge a terminator. A variant only adds findings. Round 3d, RT3MF4: where a reading may name
+    osascript, every detection source is read too (:func:`parser_budget.detection_sources`: each heredoc body out, each
+    ``$'…'`` reading), so a quote in a body bash reads as data cannot hide the osascript after its terminator."""
     readings = {text, expand_ansi_c_quotes(text)}
+    if "$'" in text or any(_mentions_osascript(re.sub(r"\\\r?\n", "", r)) for r in readings):
+        readings |= set(detection_sources(text))
     return set().union(*(_classify(r) for r in readings | {re.sub(r"\\\r?\n", "", r) for r in readings}))
 
 

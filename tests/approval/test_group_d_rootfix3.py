@@ -119,7 +119,7 @@ def test_a_quote_blind_opener_scan_takes_out_one_more_source():
 
 @pytest.mark.parametrize(("text", "body"), [
     ("cat > /x/check.sh << 'SCRIPT_END'\nset -u\nout=\"$(journalctl -n 5)\"\n", (34, True)),
-    ("mkdir -p /x && cat >/x/a.sh <<EOF\n(( n < 2 ))\n", (34, True)),
+    ("mkdir -p /x && cat >/x/a.sh <<EOF\n(( n < 2 ))\n", (34, False)),  # round 4 (RT3MF1): the owner is not first
     ("bash <<'E'\necho hi\n", (11, False)),
     ("cat <<'E' | bash\necho hi\n", (17, False)),
     ("cat > \"$f\" <<'E'\necho hi\n", (17, False)),

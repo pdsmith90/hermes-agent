@@ -2005,9 +2005,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    normalized = _normalize_command_for_detection(command)
-    for description, _ in _execution_flag_findings(normalized, command):  # awk reads the raw argv (F3SF1)
-        yield description
+    for source in _parser_budget.detection_sources(command):  # each body out, each $'…' reading too (RT3MF4)
+        for description, _ in _execution_flag_findings(_normalize_command_for_detection(source), source):  # awk: F3SF1
+            yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):

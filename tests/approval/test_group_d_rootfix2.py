@@ -130,7 +130,8 @@ def test_the_brace_reader_refuses_a_single_quote_in_double_quotes():
 
 @pytest.mark.parametrize(("text", "argument"), [
     ("echo case", True), ("git log | grep -c case", True), ("coproc case", False), ("coproc c case", False),
-    ("function f case", False), ("time -p case", False), ("X=1 echo case", False), ("then case", False),
+    # Round 4 (RT3L3): `X=1 echo case` is an argument word now (an `=` word is plain; bash check bchk/bl3.sh).
+    ("function f case", False), ("time -p case", False), ("X=1 echo case", True), ("then case", False),
     ("echo a; case", False),
 ])
 def test_case_is_an_argument_word_only_by_the_closed_list(text, argument):

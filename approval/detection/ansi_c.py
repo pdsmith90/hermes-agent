@@ -86,7 +86,7 @@ def expand_ansi_c_quotes_by_body(command: str, by_body: bool = True, paren_comme
     stack: list[list] = [["u", 0]]
     i, n = 0, len(command)
     bodies = {}
-    if by_body and "<<" in command:
+    if by_body and ("<<" in command or "<\\\n" in command):  # `<\⏎<` is `<<` to bash (round 3d, RT3MF3)
         from approval.detection.parser_budget import heredoc_bodies  # health: allow PLC0415 -- parser_budget imports this module
 
         bodies = {start: (line, end, quoted) for start, line, end, quoted in heredoc_bodies(command)[0]}

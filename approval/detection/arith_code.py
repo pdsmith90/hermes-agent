@@ -136,7 +136,8 @@ def _nonrunner_bodies(text: str) -> list[tuple[int, int]]:
 
     accepted, start, ok_until = [], 0, 0  # (line start, end of its bodies, bodies, writes a file, cat or tee)
     while start < len(text):
-        end, specs, unknown, operators, _owner = _scan_heredoc_command_unit(text, start)
+        # A `<\⏎<` is no opener here (round 3d, RT3MF3): no body is taken that was not before.
+        end, specs, unknown, operators, _owner = _scan_heredoc_command_unit(text, start, split=False)
         if unknown:
             break
         if not specs:
@@ -459,7 +460,9 @@ _DELIMITER_RE = re.compile(r"""'([\w.-]+)'|"([\w.-]+)"|(\\?)([\w.-]+)""")  # a p
 # Where a simple command starts, for reading `case` / `esac` as an argument word (round 3d, RTMF2): a separator or
 # grouping character, or a reserved word that a command follows.
 _SEGMENT_START_RE = re.compile(r"[;&|(){}!\n]|(?<![\w./-])(?:then|do|else|elif|if|while|until)(?![\w./-])")
-_PLAIN_NAME_WORD_RE = re.compile(r"[\w./-]+")
+# Round 3d, RT3L3: `=`, `*`, `?`, `,`, `+`, `:`, `@` and `%` too (`--include=*.py`): bash reads no reserved word after
+# such a word, an assignment word included (bchk/bl3.sh in round 4's scratch).
+_PLAIN_NAME_WORD_RE = re.compile(r"[\w./=*?,+:@%-]+")
 # First words after which the next word may be a reserved word to bash (`coproc case`, `function f case`,
 # `time -p -- case`, `for x in case`), or that are one: no plain command name.
 _KEYWORD_LEADS = frozenset({"coproc", "function", "time", "case", "esac", "for", "select", "in", "fi", "done"})
@@ -529,6 +532,8 @@ def _told_end(text: str, pos: int) -> int | None:
             if stop < 0 or not _neutral(text, pos, stop):
                 return None
             pos = stop
+        elif char == "<" and text.startswith("<\\\n", pos):
+            return None  # `<\⏎<` is `<<` to bash (round 3d, RT3MF3): not read here
         elif char == "<" and text.startswith("<<", pos) and not text.startswith("<<<", pos):
             if (opener := _HEREDOC_RE.match(text, pos)) is None or (word := _DELIMITER_RE.fullmatch(opener[2])) is None:
                 return None  # a delimiter whose quote removal is not plain: not read here
@@ -601,7 +606,7 @@ def _bash_end(text: str, pos: int) -> int | None:
         pos, char = match.start(), match.group()
         if char in ("case", "esac") or (char == "#" and (pos == 0 or text[pos - 1] in " \t\n;&|()")):
             break
-        if char == "<" and text.startswith("<<", pos):
+        if char == "<" and text.startswith(("<<", "<\\\n"), pos):  # `<\⏎<` is `<<` (round 3d, RT3MF3)
             if not text.startswith("<<<", pos):
                 break
             pos += 3
@@ -1569,7 +1574,7 @@ def _associative(text: str, words_at: dict, declared: dict, options_at: dict) ->
     group, a subshell, a substitution, a loop or an ``if``, does not follow ``&&``, ``||``, ``|`` or ``&``, is not
     piped or sent to the background, and no ``unset`` runs but at the top level before it."""
     candidates = [start for start, names in declared.items() if "A" in options_at[start] and names]
-    if not candidates or re.search(r"<<(?!<)", text):
+    if not candidates or re.search(r"<(?:\\\n)*<", text):  # `<\⏎<` too (round 3d, RT3MF3)
         return _NO_ASSOCIATIVE
     heads = {start: _head(text, words) for start, words in words_at.items() if words}
     if any(head in _UNSEEN_COMMANDS or "$" in head or "`" in head for head in heads.values()):
