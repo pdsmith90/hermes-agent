@@ -13,15 +13,16 @@ assignment as code (review FN5): :func:`marks_in_code`.
 Detection-only; a reading this module cannot finish counts as arithmetic (fail closed).
 """
 
+import bisect
 import functools
 import re
 import shlex
 from typing import NamedTuple
 
-from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.ansi_c import ansi_c_readings
 from approval.detection.parser_budget import (
     _HEREDOC_RE, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, active, charge, heredoc_bodies, memo,
-    written_commands)
+    unterminated_body, written_commands)
 from approval.detection.shell_heredoc import _find_heredoc_close, _mask_simple_quotes, data_heredoc_bodies
 from approval.detection.variant_case import is_unmarked
 
@@ -359,7 +360,7 @@ def substitution_end(text: str, start: int) -> int | None:
     return _paren_end(text, start + 2)
 
 
-def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
+def untold_substitution(text: str, *, unterminated: bool = True, suspects: bool = True) -> int | None:
     """The offset of the first ``$(`` the shell runs (outside single quotes and comments, nested in ``$(…)`` and
     backtick bodies too) whose end the shared scanner may not read where bash ends it: :func:`substitution_end` cannot
     tell the end (a ``case``, a heredoc, a comment, a backtick holding a parenthesis), or tells another end than the
@@ -374,23 +375,33 @@ def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
     de-escaping (``\\$``, ``\\```, ``\\\\``) holds such a ``$(``; a ``#`` after a ``)`` that closes no substitution,
     ``<(…)`` or ``>(…)``, whose line holds a quote, backslash, backtick or ``$`` (a subshell's ``)#`` starts a comment
     the walkers now read as code); and the start of a heredoc body bash may end elsewhere than the readers (:func:`heredoc_bodies`: one no
-    line ends, counted only with *unterminated*, or one with a line near its delimiter)."""
+    line ends, counted only with *unterminated*, or one with a line near its delimiter, or a ``<<`` it cannot place).
+    Without *suspects* (round 3d, RT2MF4) those heredoc readings are not counted: the reading before round 3d.
+
+    Round 3d, RT2MF3: a ``#`` after ``)`` is part of the word only right after a substitution step the scanner read
+    outside every heredoc body, or the ``)`` of a ``<(…)`` / ``>(…)`` opened outside heredoc bodies and outside the
+    rest of a line after a ``)#`` that may start a comment."""
     hd_bodies, suspect = heredoc_bodies(text)
     text, pending, found = _blank_data_bodies(text), [(0, len(text))], []
-    if suspect is not None and (unterminated or any(start == suspect and line < end for start, line, end, _q in hd_bodies)):
+    if suspects and suspect is not None and (
+            unterminated or any(start == suspect and line < end for start, line, end, _q in hd_bodies)):
         found.append(suspect)
     while pending:
         start, end = pending.pop()
-        # The end of the last substitution step and the `)` of the last `<(…)` / `>(…)`: a `#` there is part of the
-        # word, as bash reads it.
-        after, opens, procsub = -1, [], -1
+        # The end of the last substitution step and the `)` of the last `<(…)` / `>(…)` read in code (no heredoc body,
+        # no line after a `)#` that may start a comment): a `#` there is part of the word, as bash reads it.
+        after, opens, procsub, maybe_comment = -1, [], -1, -1
         for kind, i, j, quote in _scan_shell(text, start, end, subst="uq", comments=True):
-            prev, after = after, j if kind == "subst" else -1
+            body_at = bisect.bisect_right(hd_bodies, (i, len(text) + 1)) - 1 if hd_bodies else -1
+            in_body = body_at >= 0 and i < hd_bodies[body_at][1]
+            prev, after = after, j if kind == "subst" and not in_body else -1
             if kind == "char" and quote is None and text[i] in "()":
                 if text[i] == "(":
-                    opens.append(text[i - 1:i] in ("<", ">"))
+                    opens.append(text[i - 1:i] in ("<", ">") and not in_body and i > maybe_comment)
                 elif opens and opens.pop():
                     procsub = i
+            elif kind == "char" and quote is None and text[i] == "#" and text[i - 1:i] == ")" and i not in (prev, procsub + 1):
+                maybe_comment = len(text) if (eol := text.find("\n", i)) < 0 else eol
             if kind == "subst" and text[i] == "`":
                 body = text[i + 1:j - 1]
                 if "\\" in body and untold_substitution(_BACKTICK_ESCAPE_RE.sub(r"\1", body)) is not None:
@@ -398,7 +409,7 @@ def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
                     break
                 pending.append((i + 1, j - 1))
             elif kind == "char" and quote is None and text[i] == "#" and text[i - 1:i] == ")" and i not in (prev, procsub + 1) \
-                    and _OPAQUE_RE.search(text, i, len(text) if (eol := text.find("\n", i)) < 0 else eol):
+                    and _OPAQUE_RE.search(text, i, maybe_comment):
                 found.append(i)
                 break
             elif quote != "'" and text.startswith("$(", i):
@@ -413,14 +424,14 @@ def untold_substitution(text: str, *, unterminated: bool = True) -> int | None:
     return min(found, default=None)
 
 
-def untold_in_scripts(text: str) -> bool:
+def untold_in_scripts(text: str, suspects: bool = True) -> bool:
     """Whether *text*, or a quoted string in it read as a script of its own (a ``-c`` payload, ``eval``'s words, the
     command a carrier runs), holds a ``$(`` :func:`untold_substitution` finds. In a quoted string only a ``$(`` the
     shared scanner closes counts: an unclosed one there is prose, or a payload bash refuses to parse."""
     pending, first = [text], True
     while pending:
         script = pending.pop()
-        if untold_substitution(script, unterminated=first) is not None:  # it blanks the data bodies itself
+        if untold_substitution(script, unterminated=first, suspects=suspects) is not None:  # it blanks the data bodies itself
             return True
         script = _blank_data_bodies(script) if first else script
         first, opened = False, 0
@@ -460,11 +471,22 @@ def _argument_word(text: str, body: int, pos: int) -> bool:
     """Whether the ``case`` or ``esac`` at *pos* is an argument word of a simple command, by a closed list: the text
     of its command, from the last separator, grouping character or reserved word after *body*, starts with a plain
     name that no reserved word may follow (not ``coproc``, ``function``, ``time``, ``for``, ``select``, …) and holds a
-    word before it. Anything else may be a keyword to bash."""
+    word before it. Anything else may be a keyword to bash. Round 3d, RT2MF2: that start is an unescaped separator
+    (``!``, ``{`` and ``}`` only as words of their own), and every word from it is plain (no quote, ``$``, backslash,
+    ``!``, ``{`` or ``}``)."""
     before = text[body:pos]
-    starts = [match.end() for match in _SEGMENT_START_RE.finditer(before)]
-    words = before[starts[-1] if starts else 0:].split()
-    return bool(words) and bool(_PLAIN_NAME_WORD_RE.fullmatch(words[0])) and words[0] not in _KEYWORD_LEADS
+    starts = list(_SEGMENT_START_RE.finditer(before))
+    if starts and (_escaped_at(before, starts[-1].start()) or starts[-1][0] in "!{}" and not (
+            before[starts[-1].start() - 1:starts[-1].start()] in ("", " ", "\t", "\n", ";", "&", "|", "(", ")")
+            and before[starts[-1].end():starts[-1].end() + 1] in (" ", "\t", "\n"))):
+        return False
+    words = before[starts[-1].end() if starts else 0:].split()
+    return bool(words) and all(map(_PLAIN_NAME_WORD_RE.fullmatch, words)) and words[0] not in _KEYWORD_LEADS
+
+
+def _escaped_at(text: str, pos: int) -> bool:
+    """Whether the character at *pos* follows an odd run of backslashes."""
+    return (pos - len(text[:pos].rstrip("\\"))) % 2 == 1
 
 
 def _told_end(text: str, pos: int) -> int | None:
@@ -1446,12 +1468,15 @@ def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
     starts a span that runs to the end of *text* (fail closed); none without one. Inside a detection call, only when
     a command it reads as written has such a ``$(`` (:func:`written_untold`): a variant that dropped a ``\\"``'s
     backslash reads a ``$(`` as unclosed that bash closes. A heredoc body no line ends is data to the end of the text
-    in bash: the span starts at an untold ``$(`` before it, if any (one it leaves open is)."""
+    in bash: the span starts at an untold ``$(`` before it, if any (one it leaves open is). Round 3d, RT2MF4: only for
+    a body on :func:`parser_budget.unterminated_body`'s closed list; after any other, also the span as read before
+    round 3d (no heredoc suspects)."""
     if (written := written_commands()) and not any(written_untold(command) for command in written):
         return []
-    if (untold := untold_substitution(text)) is not None and any(
-            start == untold and line == len(text) for start, line, _end, _quoted in heredoc_bodies(text)[0]):
-        untold = untold_substitution(text[:untold - 1])  # without the line break that starts the body
+    if (untold := untold_substitution(text)) is not None and (body := unterminated_body(text)) and untold == body[0]:
+        cut = untold_substitution(text[:untold - 1])  # without the line break that starts the body
+        untold = cut if body[1] else min((u for u in (cut, untold_substitution(text, suspects=False)) if u is not None),
+                                         default=None)
     if untold is None or (match := opener.search(text, untold + 2)) is None:
         return []
     return [(match.start(), len(text))]
@@ -1459,11 +1484,16 @@ def _untold_rest(text: str, opener: re.Pattern) -> list[tuple[int, int]]:
 
 @functools.lru_cache(maxsize=32)
 def written_untold(command: str) -> bool:
-    """:func:`untold_in_scripts` on *command* as written, its ``$'…'`` strings expanded, up to a heredoc body no line
-    ends: bash reads that body as data to the end of the text (a ``$(`` it leaves open is still untold)."""
-    text = expand_ansi_c_quotes(command)
-    cut = next((start - 1 for start, line, _end, _quoted in heredoc_bodies(text)[0] if line == len(text)), len(text))
-    return untold_in_scripts(text[:cut])
+    """:func:`untold_in_scripts` on *command* as written, in each of its ``$'…'`` readings (round 3d, RT2MF1:
+    :func:`ansi_c.ansi_c_readings`), up to a heredoc body no line ends when :func:`parser_budget.unterminated_body`
+    places it (RT2MF4): bash reads that body as data to the end of the text (a ``$(`` it leaves open is still
+    untold). After any other such body, also the whole text as read before round 3d (no heredoc suspects)."""
+    for text in ansi_c_readings(command):
+        body = unterminated_body(text)
+        if untold_in_scripts(text if body is None else text[:body[0] - 1]) or (
+                body is not None and not body[1] and untold_in_scripts(text, suspects=False)):
+            return True
+    return False
 
 
 def _assignment(text: str, start: int, end: int):

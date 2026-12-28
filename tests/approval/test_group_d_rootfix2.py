@@ -194,7 +194,7 @@ def test_a_hash_after_a_closing_paren_starts_no_comment():
 
 
 def test_a_heredoc_body_is_expanded_as_a_script_of_its_own():
-    from approval.detection.ansi_c import expand_ansi_c_quotes
+    from approval.detection.ansi_c import expand_ansi_c_quotes_by_body as expand_ansi_c_quotes  # round 3d RT2MF1
 
     # A quoted body keeps its backslash-newlines, an unquoted one is joined as bash joins it, and either is expanded
     # alone: a `$'` in it reaches no further than its terminator line.

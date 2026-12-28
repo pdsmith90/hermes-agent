@@ -118,7 +118,7 @@ def test_a_quote_blind_opener_scan_takes_out_one_more_source():
 
 
 @pytest.mark.parametrize(("text", "body"), [
-    ("cat > /x/check.sh << 'SCRIPT_END'\nset -u\nout=\"$(journalctl -n 5)\"\n", (36, True)),
+    ("cat > /x/check.sh << 'SCRIPT_END'\nset -u\nout=\"$(journalctl -n 5)\"\n", (34, True)),
     ("mkdir -p /x && cat >/x/a.sh <<EOF\n(( n < 2 ))\n", (34, True)),
     ("bash <<'E'\necho hi\n", (11, False)),
     ("cat <<'E' | bash\necho hi\n", (17, False)),
@@ -148,8 +148,8 @@ def test_case_is_an_argument_word_only_after_a_real_start_and_plain_words(text, 
     # RT2MF3: a `<(` in a heredoc body or a comment no longer makes a later case pattern's `)#` in-word.
     ("cat <<E\n<(\nE\ncase a in\na)# don't\nmkfs.ext4 /dev/sda1 ;;\nesac", 25),
     ("(x)# <(\ncase a in\na)# don't\nmkfs.ext4 /dev/sda1 ;;\nesac", 20),
-    # After `<(…)` a `#` with quoting after it is untold too (a cost: these gain the human-only finding).
-    ("cat <(printf hi)#; python -c 'print(2)'", 16),
+    # After the `)` of a `<(…)` read in code the `#` stays in-word.
+    ("cat <(printf hi)#; python -c 'print(2)'", None),
     # A substitution step's `)#` stays in-word, outside heredoc bodies only.
     ("echo $(pwd)#'x'", None),
     ("cat <<E\n$(x)# don't\nE\n", 12),

@@ -47,10 +47,37 @@ def expand_ansi_c_quotes(command: str) -> str:
     ``$'`` is ANSI-C quoting only outside quotes, including inside a ``$(...)`` / backtick
     substitution nested in double quotes; inside double quotes it is a literal ``$'``. ``$"..."``
     (locale translation) is a double-quoted string, so its ``$`` is dropped. An unterminated
-    ``$'`` is left as is. A heredoc body is no shell text of this command (round 3d, RTMF8): it is expanded line by
-    line (:func:`_expand_body_line`), as the script a shell reading it would run (``bash <<'EOF'``), so no quote in it
-    reaches past its terminator line; an unquoted one with its backslash-newlines joined first as bash joins them, a
-    quoted one with them kept."""
+    ``$'`` is left as is. The whole command is read as one text, heredoc bodies too; :func:`ansi_c_readings` adds the
+    reading of each body as a script of its own (round 3d, RT2MF1, RT2MF7)."""
+    return expand_ansi_c_quotes_by_body(command, by_body=False)
+
+
+def ansi_c_readings(command: str, *, blind: bool = False) -> tuple[str, ...]:
+    """The ``$'…'`` readings of *command* every detector reads (round 3d, RT2MF1, RT2MF7): the whole-command
+    expansion; each heredoc body expanded as a script of its own (:func:`expand_ansi_c_quotes_by_body`); where a ``#``
+    follows a ``)``, the whole command with that ``#`` read as a comment, as before round 3d (a subshell's ``)#`` is
+    one); and with *blind* every ``$'…'`` span decoded whatever quote it sits in (:func:`expand_ansi_c_quotes_blind`,
+    RT2MF8). Each reading only adds what the detectors may find."""
+    readings = (expand_ansi_c_quotes(command), expand_ansi_c_quotes_by_body(command),
+                *((expand_ansi_c_quotes_by_body(command, by_body=False, paren_comments=True),) if ")#" in command else ()),
+                *((expand_ansi_c_quotes_blind(command),) if blind else ()))
+    return tuple(dict.fromkeys(readings))
+
+
+_ANSI_C_SPAN_RE = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.DOTALL)
+
+
+def expand_ansi_c_quotes_blind(command: str) -> str:
+    """*command* with every ``$'…'`` span a quote-blind scan finds decoded (round 3d, RT2MF8): an over-reading for the
+    linear fallbacks, where a quote the walkers misread may hold the real ``$'…'``."""
+    return _ANSI_C_SPAN_RE.sub(lambda match: _single_quoted(match[1]), command) if "$'" in command else command
+
+
+def expand_ansi_c_quotes_by_body(command: str, by_body: bool = True, paren_comments: bool = False) -> str:
+    """:func:`expand_ansi_c_quotes`, a heredoc body read as no shell text of this command (round 3d, RTMF8): it is
+    expanded line by line (:func:`_expand_body_line`), as the script a shell reading it would run (``bash <<'EOF'``),
+    so no quote in it reaches past its terminator line; an unquoted one with its backslash-newlines joined first as
+    bash joins them, a quoted one with them kept."""
     if "$" not in command:
         return command
     out: list[str] = []
@@ -59,7 +86,7 @@ def expand_ansi_c_quotes(command: str) -> str:
     stack: list[list] = [["u", 0]]
     i, n = 0, len(command)
     bodies = {}
-    if "<<" in command:
+    if by_body and "<<" in command:
         from approval.detection.parser_budget import heredoc_bodies  # health: allow PLC0415 -- parser_budget imports this module
 
         bodies = {start: (line, end, quoted) for start, line, end, quoted in heredoc_bodies(command)[0]}
@@ -70,7 +97,7 @@ def expand_ansi_c_quotes(command: str) -> str:
             out.append("\n".join(map(_expand_body_line, body.split("\n"))) + command[line:end])
             i = end
             continue
-        i = _step(command, i, stack, out)
+        i = _step(command, i, stack, out, paren_comments)
     return "".join(out)
 
 
@@ -80,7 +107,7 @@ _CONTINUATION_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # an unescaped backsla
 def _expand_body_line(line: str) -> str:
     """One heredoc body line expanded alone; kept as written where its expansion would add a line break, so that no
     new line in the body can read as its terminator."""
-    expanded = expand_ansi_c_quotes(line)
+    expanded = expand_ansi_c_quotes_by_body(line)
     return line if "\n" in expanded else expanded
 
 
@@ -107,7 +134,7 @@ def _skip_continuations(command: str, i: int) -> int:
     return i
 
 
-def _step(command: str, i: int, stack: list[list], out: list[str]) -> int:
+def _step(command: str, i: int, stack: list[list], out: list[str], paren_comments: bool = False) -> int:
     ch, context = command[i], stack[-1]
     if command.startswith("\\\n", i):
         # A line continuation is removed before tokenizing (also inside double quotes), so it can
@@ -142,7 +169,8 @@ def _step(command: str, i: int, stack: list[list], out: list[str]) -> int:
         end = len(command) if end < 0 else end + 1
         out.append(command[i:end])
         return end
-    if ch == "#" and _is_shell_comment_start(command, i):
+    if ch == "#" and (_is_shell_comment_start(command, i) or paren_comments and command[i - 1] == ")"
+                      and (i - 1 - len(command[:i - 1].rstrip("\\"))) % 2 == 0):  # an unescaped `)`, as bc54 read it
         end = command.find("\n", i)
         end = len(command) if end < 0 else end
         out.append(command[i:end])

@@ -26,7 +26,7 @@ import re
 from typing import Any
 import threading
 
-from approval.detection.ansi_c import _is_shell_comment_start
+from approval.detection.ansi_c import _ESCAPE_RE, _ansi_c_span_end, _decode_escape, _is_shell_comment_start
 
 # Scanner steps allowed per detection call: one per character lexed, or handed to shlex by a word
 # pass; ~3.5M steps run per second. A fixed ~1 s plus a linear allowance per command char: ordinary
@@ -310,26 +310,40 @@ def _paren_terminator(line: str, delimiter: str) -> bool:
 
 def heredoc_bodies(command: str) -> tuple[list[tuple[int, int, int, bool]], int | None]:
     """``(bodies, suspect)``: ``(start, terminator line start, end, quoted)`` of each heredoc body, inside ``$(…)`` too,
-    as bash reads it (round 3d, RTMF6 and RTMF8): an opener outside quotes, comments and ``$((…))``; the body from the
-    next unquoted line break; the terminator a line equal to the delimiter, only the line break taken off, a
-    backslash-newline joined only for an unquoted delimiter, the delimiter after quote removal (:func:`_unquote_word`).
-    *end* is the end of the terminator line. *suspect* is the start of the first body that no line ends (an
-    unterminated body runs to the end of the text) or whose lines :func:`_read_heredoc_body` finds near its delimiter,
-    else None: a reader may end such a body elsewhere than bash."""
+    as bash reads it (round 3d, RTMF6 and RTMF8): the body from the next unquoted line break; the terminator a line
+    equal to the delimiter, only the line break taken off, a backslash-newline joined only for an unquoted delimiter,
+    the delimiter after quote removal (:func:`_unquote_word`); inside ``$(…)`` also a line of the delimiter and a ``)``
+    (bash 5.3), the body then ending before that ``)``. *end* is the end of the terminator line. *suspect* is the start
+    of the first body that no line ends (an unterminated body runs to the end of the text) or whose lines
+    :func:`_read_heredoc_body` finds near its delimiter, or the first ``<<`` this reader cannot place, else None: a
+    reader may end such a body elsewhere than bash.
+
+    An opener is taken only in a closed list of contexts (round 3d, RT2MF5): code at the top level or in a ``$(…)``,
+    outside every quote (``$'…'`` read with its escapes), comment (a ``#`` after a ``)`` that closes a subshell or a
+    case pattern starts one), ``$((…))``, ``((…))`` (``for ((…))`` too), ``$[…]``, ``${…}``, backtick body and
+    ``[[…]]``. A ``<<`` in those is no opener, except that one in ``[[…]]``, one in a backtick body that reads as an
+    opener there, and one in the others that also hold a ``$(`` or backtick cannot be placed (suspect)."""
     bodies: list[tuple[int, int, int, bool]] = []
     if "<<" not in command:
         return bodies, None
-    frames: list[list[Any]] = [[None, 0, False]]  # per open `$(`: [quote state, unquoted `(` count, is `$((`]
+    frames: list[list[Any]] = [[None, [], False]]  # per open `$(`: [quote state, open `(`s (True: `<(`/`>(`), in `[[`]
     pending: list[tuple[str, bool, bool]] = []
-    suspect, i, n = None, 0, len(command)
+    suspect, doubts, word_end, i, n = None, [], -1, 0, len(command)  # word_end: after a `)` a `#` continues the word
     charge(n)
     while i < n:
         char, frame = command[i], frames[-1]
         if char == "\\":
             i += 2
             continue
+        if char in "$`(" and (skipped := _no_opener_span(command, i, frame[0])) is not None:
+            if skipped[1]:
+                doubts.append(i)
+            word_end = skipped[0] if char == "$" else word_end  # `$((1))#<<E`: the `#` is in-word, `<<E` an opener
+            i = skipped[0]
+            continue
         if frame[0] is None:
-            if char == "#" and _is_shell_comment_start(command, i):
+            if char == "#" and (_is_shell_comment_start(command, i) or command[i - 1] == ")" and i != word_end
+                                and not _escaped(command, i - 1)):
                 i = command.find("\n", i)
                 i = n if i < 0 else i
                 continue
@@ -340,46 +354,174 @@ def heredoc_bodies(command: str) -> tuple[list[tuple[int, int, int, bool]], int 
             if command.startswith("<<<", i):
                 i += 3
                 continue
-            if char == "<" and not frame[2] and (match := _HEREDOC_RE.match(command, i)):
-                word = match[2]
-                pending.append((_unquote_word(word), bool(match[1]), any(c in word for c in "'\"\\")))
-                i = match.end()
+            if command.startswith("<<", i):
+                if frame[2] or (match := _opener_match(command, i)) is None:
+                    doubts.append(i)
+                    i += 2
+                    continue
+                strip, word, i = match
+                pending.append((_unquote_word(word), strip, any(c in word for c in "'\"\\")))
                 continue
             if char == "\n" and pending:
                 for delimiter, strip_tabs, quoted in pending:
-                    body, near, ended = _read_heredoc_body(command, i, delimiter, strip_tabs, quoted)
+                    body, near, ended = _read_heredoc_body(command, i, delimiter, strip_tabs, quoted, len(frames) > 1)
                     bodies.append(body)
                     i = body[2]
                     if not ended:  # an unterminated body runs to the end of the text
-                        return bodies, body[0] if suspect is None else suspect
+                        return bodies, min(doubts + [body[0] if suspect is None else suspect])
                     if near and suspect is None:
                         suspect = body[0]
                 pending.clear()
                 continue
+            if command.startswith("[[", i) and command[i + 2:i + 3] in (" ", "\t", "\n") and (
+                    i == 0 or command[i - 1] in " \t\n;&|("):
+                frame[2] = True
+            elif frame[2] and command.startswith("]]", i) and command[i - 1] in " \t" and (
+                    i + 2 == n or command[i + 2] in " \t\n;&|)"):
+                frame[2] = False
         if char == "$" and command.startswith("(", i + 1):
-            frames.append([None, 0, command.startswith("((", i + 1)])
+            frames.append([None, [], False])
             i += 2
             continue
         if char == '"' and frame[0] in (None, '"'):
             frame[0] = None if frame[0] else '"'
         elif frame[0] is None and char == "(":
-            frame[1] += 1
+            frame[1].append(command[i - 1:i] in ("<", ">"))
         elif frame[0] is None and char == ")":
             if frame[1]:
-                frame[1] -= 1
+                word_end = i + 1 if frame[1].pop() else word_end
             elif len(frames) > 1:
                 frames.pop()
+                word_end = i + 1
         i += 1
-    return bodies, suspect
+    return bodies, min(doubts + ([] if suspect is None else [suspect]), default=None)
+
+
+def _opener_match(command: str, i: int) -> tuple[bool, str, int] | None:
+    """``(strip_tabs, word, end)`` of the heredoc opener at *i*, its backslash-newlines joined as bash joins them
+    before it reads the opener (``<<\\⏎-'END'``), else None."""
+    if (match := _HEREDOC_RE.match(command, i)) is not None and not command.startswith("\\\n", match.end()):
+        return bool(match[1]), match[2], match.end()
+    keep, k, n = [], i, len(command)
+    while k < n and command[k] != "\n":
+        if command[k] == "\\" and k + 1 < n:
+            keep.extend(() if command[k + 1] == "\n" else (k, k + 1))
+            k += 2
+            continue
+        keep.append(k)
+        k += 1
+    match = _HEREDOC_RE.match("".join(command[j] for j in keep))
+    return None if match is None else (bool(match[1]), match[2], keep[match.end() - 1] + 1)
+
+
+def _escaped(text: str, pos: int) -> bool:
+    """Whether the character at *pos* follows an odd run of backslashes."""
+    run = pos
+    while run > 0 and text[run - 1] == "\\":
+        run -= 1
+    return (pos - run) % 2 == 1
+
+
+_BACKTICK_ESCAPE_RE = re.compile(r"\\([$`\\])")  # what bash takes out of a backtick body before it parses it
+
+
+def _no_opener_span(command: str, i: int, quote: str | None) -> tuple[int, bool] | None:
+    """``(end, unplaced)`` for a construct starting at *i* in which :func:`heredoc_bodies` takes no opener: ``$'…'``
+    (unquoted), ``$((…))``, ``((…))`` read as arithmetic, ``$[…]``, ``${…}``, a backtick body; else None. *unplaced*:
+    a ``<<`` in it may still be an opener to bash (one sits in a ``$(`` or backtick in it, a backtick body reads one
+    as an opener, or ``((…)`` closes as subshells, where bash reads a body after it, so it is never read as one here)."""
+    if quote is None and command.startswith("$'", i):
+        end = _ansi_c_span_end(command, i)
+        return (len(command) if end is None else end), False
+    if command.startswith("`", i):
+        end = i + 1
+        while end < len(command) and command[end] != "`":
+            end += 2 if command[end] == "\\" else 1
+        body = _BACKTICK_ESCAPE_RE.sub(r"\1", command[i + 1:end])
+        found = "<<" in body and heredoc_bodies(body) != ([], None)
+        return min(end + 1, len(command)), found
+    if command.startswith(("$((", "((", "$[", "${"), i) and not (
+            command.startswith("((", i) and (command[i - 1:i] in ("$", "<", ">") or quote is not None)):
+        opener = command[i:i + 3] if command.startswith("$((", i) else command[i:i + 2]
+        end, arithmetic = _construct_end(command, i + len(opener), opener[-1], quote)
+        nested = "<<" in command[i:end] and _nested_opener(command, i + 2, end)
+        if opener[-1] == "(" and not arithmetic:  # `$((x) )` and `((x) )`: subshells, not arithmetic
+            return (end, True) if opener == "((" and "<<" in command[i:end] else None
+        return end, nested
+    return None
+
+
+def _nested_opener(command: str, pos: int, end: int) -> bool:
+    """Whether a ``<<`` (not ``<<<``) sits inside a ``$(…)`` or backtick body between *pos* and *end*: one bash may
+    read as a heredoc opener there. Quotes are not followed (a quoted one counts too)."""
+    stack, tick, k = [], False, pos
+    while k < end:
+        if command[k] == "\\":
+            k += 2
+            continue
+        if command.startswith("<<<", k):
+            k += 3
+            continue
+        if command.startswith("<<", k) and (tick or "$(" in stack):
+            return True
+        if command[k] == "`":
+            tick = not tick
+        elif command.startswith("$(", k):
+            stack.append("$(")
+            k += 1
+        elif command[k] == "(" and stack:
+            stack.append("(")
+        elif command[k] == ")" and stack:
+            stack.pop()
+        k += 1
+    return False
+
+
+def _construct_end(command: str, pos: int, kind: str, quote: str | None) -> tuple[int, bool]:
+    """``(end, arithmetic)``: the offset after the ``))``, ``]`` or ``}`` that closes the construct whose body starts at
+    *pos* (*kind* its last opening character), quotes in it skipped (a ``'`` in ``${…}`` only outside double quotes),
+    else the end of *command*; *arithmetic*: a ``((`` closes with two adjacent ``)``."""
+    n, depth, last = len(command), 2 if kind == "(" else 1, -2
+    opening, closing = {"(": "()", "[": "[]", "{": "{}"}[kind]
+    while pos < n:
+        char = command[pos]
+        if char == "\\":
+            pos += 2
+            continue
+        if char == "'" and (quote is None or kind != "{"):
+            pos = command.find("'", pos + 1)
+            pos = n if pos < 0 else pos + 1
+            continue
+        if char == '"':
+            pos += 1
+            while pos < n and command[pos] != '"':
+                pos += 2 if command[pos] == "\\" else 1
+            pos += 1
+            continue
+        if char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return pos + 1, kind != "(" or last == pos - 1
+            last = pos if depth == 1 else last
+        pos += 1
+    return n, False
 
 
 def _unquote_word(word: str) -> str:
-    """*word* after bash's quote removal: ``'…'`` kept as written, ``\\`` taking the next character, and in ``"…"``
-    a ``\\`` taken off only before ``"``, ``\\``, ``$`` or a backtick."""
+    """*word* after bash's quote removal: ``'…'`` kept as written, ``$'…'`` with its escapes decoded, ``\\`` taking the
+    next character, and in ``"…"`` (``$"…"`` too) a ``\\`` taken off only before ``"``, ``\\``, ``$`` or a backtick."""
     out, i, n = [], 0, len(word)
     while i < n:
         char = word[i]
-        if char == "\\":
+        if char == "$" and word.startswith("$'", i):
+            close = _ansi_c_span_end(word, i)
+            out.append(_ESCAPE_RE.sub(_decode_escape, word[i + 2:(n + 1 if close is None else close) - 1]))
+            i = n if close is None else close
+        elif char == "$" and word.startswith('$"', i):
+            i += 1
+        elif char == "\\":
             out.append(word[i + 1:i + 2])
             i += 2
         elif char == "'":
@@ -403,14 +545,15 @@ def _unquote_word(word: str) -> str:
 _PLAIN_BODY_RE = re.compile(r"""['`\\]|<<|\$\(""")
 
 
-def _read_heredoc_body(command: str, i: int, delimiter: str, strip_tabs: bool, quoted: bool):
+def _read_heredoc_body(command: str, i: int, delimiter: str, strip_tabs: bool, quoted: bool, in_subst: bool = False):
     """``(body, near, ended)`` for the heredoc body after the line break at *i*, by bash's terminator rule (see
     :func:`heredoc_bodies`): *body* is ``(start, terminator line start, end, quoted)``, ``(start, n, n, quoted)`` when
     no line ends it (*ended* False). *near* is whether a body line ends in ``)`` what bash ends inside ``$(…)`` (see
     :func:`near_terminator`), or reads as the delimiter by the other near forms while the body after it is not plain
     text (it holds a quote, backtick, backslash, ``<<``, ``$(`` or an odd count of ``"``): a reader that ended the body
     at such a line would read the rest of the body in another quote state. Plain text after it it would read as
-    code, which hides nothing."""
+    code, which hides nothing. In a ``$(…)`` (*in_subst*) a line of the delimiter, blanks and a ``)`` ends the body
+    (bash 5.3, round 3d RT2MF5): *end* is then that ``)``, and *near* stays True (human-only, as before)."""
     n = len(command)
     start = line_start = i + 1
     line, paren, after = "", False, None
@@ -423,6 +566,9 @@ def _read_heredoc_body(command: str, i: int, delimiter: str, strip_tabs: bool, q
             line = line[:-1]  # a continuation: the next physical line belongs to this one
             continue
         read = line.lstrip("\t") if strip_tabs else line
+        rest = read[len(delimiter):].lstrip(" \t") if delimiter and read.startswith(delimiter) else ""
+        if in_subst and rest.startswith(")") and len(line) == end - line_start:  # one physical line
+            return (start, line_start, end - len(rest), quoted), True, True
         if read == delimiter:
             rest = command[after:line_start] if after is not None else ""
             near = paren or bool(rest) and (bool(_PLAIN_BODY_RE.search(rest)) or rest.count('"') % 2 == 1)
@@ -439,15 +585,60 @@ def heredocs_blanked(command: str) -> tuple[str, ...]:
     """*command* with every heredoc body :func:`heredoc_bodies` finds taken out, whatever program owns it, each
     terminator line kept (round 3d, RTMF6): one more detection source, beside the raw command, so that a quote in a body
     bash reads as data (``git commit -F - <<'E'`` and ``fix: don't crash``) cannot hide the command after it. Empty
-    when there is no body. Removed, not blanked: long whitespace runs make ``\\s*`` prefixes backtrack."""
-    bodies, _suspect = heredoc_bodies(command)
-    if not bodies:
-        return ()
-    parts, cursor = [], 0
-    for start, line_start, _end, _quoted in bodies:
-        parts.append(command[cursor:start])
-        cursor = line_start
-    return ("".join(parts) + command[cursor:],)
+    when there is no body. Removed, not blanked: long whitespace runs make ``\\s*`` prefixes backtrack. A second source
+    takes out the bodies of a quote-blind opener scan (:func:`_quote_blind_bodies`, round 3d RT2MF6), so a body
+    :func:`heredoc_bodies` misses (an opener after a quote it misreads) is still out of one source."""
+    sources = []
+    for bodies in (heredoc_bodies(command)[0], _quote_blind_bodies(command)):
+        parts, cursor = [], 0
+        for start, line_start, _end, _quoted in bodies:
+            parts.append(command[cursor:start])
+            cursor = line_start
+        sources.append("".join(parts) + command[cursor:] if bodies else "")
+    return tuple(source for source in dict.fromkeys(sources) if source)
+
+
+def _quote_blind_bodies(command: str) -> list[tuple[int, int, int, bool]]:
+    """The heredoc bodies of every ``<<word`` opener, quotes, comments and contexts ignored: each line's openers in
+    order, the bodies from the next line break, by bash's terminator rule (:func:`_read_heredoc_body`)."""
+    bodies: list[tuple[int, int, int, bool]] = []
+    pos = 0
+    while "<<" in command and (match := _HEREDOC_RE.search(command, pos)):
+        newline = command.find("\n", match.end())
+        if newline < 0:
+            break
+        for opener in _HEREDOC_RE.finditer(command, match.start(), newline):
+            if command[opener.start() - 1:opener.start()] != "<" and not command.startswith("<<<", opener.start()):
+                word = opener[2]
+                body, _near, ended = _read_heredoc_body(
+                    command, newline, _unquote_word(word), bool(opener[1]), any(c in word for c in "'\"\\"))
+                bodies.append(body)
+                newline = body[2]
+                if not ended:
+                    return bodies
+        pos = max(newline, match.end())
+    return bodies
+
+
+# Text that heredoc_bodies reads exactly as bash (round 3d, RT2MF4): plain simple commands (words, assignments and
+# redirections of [\w./=:~+@%,-] characters only: no quote, `$`, backslash, backtick, `#`, parenthesis, bracket or
+# brace) joined by `;`, `&&`, `||` or line breaks, then `cat` or `tee` (a data program, assignments before it) with
+# one `<<` and a plain delimiter, plain words and redirections after it, and the line break that starts its body.
+_PLAIN_TOKEN = r"(?:[0-9]*(?:>>?|<|>&|&>)[ \t]*)?[\w./=:~+@%,-]+"
+_PLAIN_OPENER_RE = re.compile(
+    rf"(?:[ \t]*(?:{_PLAIN_TOKEN}[ \t]+)*{_PLAIN_TOKEN}[ \t]*(?:;|&&|\|\||\n))*[ \t\n]*(?:\w+=[\w./:~+@%,-]*[ \t]+)*"
+    rf"(?:cat|tee)(?:[ \t]+{_PLAIN_TOKEN})*[ \t]*<<-?[ \t]*(?:'[\w.-]+'|\"[\w.-]+\"|\\?[\w.-]+)"
+    rf"(?:[ \t]+{_PLAIN_TOKEN})*[ \t]*\n")
+
+
+def unterminated_body(text: str) -> tuple[int, bool] | None:
+    """``(start, plain)`` of the heredoc body no line ends (bash reads it as data to the end of the text), if any;
+    *plain*: everything before it is on :data:`_PLAIN_OPENER_RE`'s closed list, so the body is the data of a ``cat`` or
+    ``tee`` and its opener is one bash reads. Only then may a reader stop at the body (round 3d, RT2MF4)."""
+    for start, line, _end, _quoted in heredoc_bodies(text)[0]:
+        if line == len(text):
+            return start, bool(_PLAIN_OPENER_RE.fullmatch(text, 0, start))
+    return None
 
 
 def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str = "",

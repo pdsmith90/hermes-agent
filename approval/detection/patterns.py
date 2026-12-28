@@ -17,7 +17,7 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import (
     _read_shell_word, _scan_backtick_end, _scan_dollar_paren_end, _scan_shell, _skip_shell_whitespace)
-from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
+from approval.detection.ansi_c import _is_shell_comment_start, ansi_c_readings, expand_ansi_c_quotes
 from approval.detection.arith_code import untold_in_scripts, written_untold
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
@@ -405,7 +405,7 @@ def detect_hardline_command(command: str) -> tuple:
     try:
         with _parser_budget.parser_budget(command), _parser_budget.partial_scan() as partial:
             verdict = _detect_hardline_command(command)
-            untold = verdict[0] is False and untold_in_scripts(expand_ansi_c_quotes(command))
+            untold = verdict[0] is False and any(map(untold_in_scripts, ansi_c_readings(command)))  # RT2MF1
         complete = not (partial[0] and verdict[0] is False or untold)
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
@@ -439,7 +439,7 @@ def _hardline_fallback(command: str, rules=None) -> str | None:
     (false refusals) and adds no super-linear pattern. It is not complete: what it misses gets the
     human-only once/deny prompt. With *rules* (the fetch-and-execute floor's), those, also with only the separators
     turned into line breaks (`a) python3 -c "$(curl` keeps its `$(`)."""
-    for text in (command, expand_ansi_c_quotes(command), _normalize_command_for_detection(command)):
+    for text in (command, *ansi_c_readings(command, blind=True), _normalize_command_for_detection(command)):  # RT2MF8
         lowered = text.lower()
         unquoted = lowered.replace("'", "").replace('"', "")
         for variant in (lowered, _FALLBACK_COMMAND_START_RE.sub("\n", lowered), unquoted,
@@ -481,7 +481,7 @@ def _may_expand_prompt_string(command: str) -> bool:
     option cluster can carry the name (``printf -vPS4``), so ``GPS4`` or ``$PS40`` prompt too. Both
     checks also run on the ``$'…'``-decoded text, as the hardline floor reads it: a shell started
     with ``bash -c $'${a@\\x50}'`` reads the decoded operator. Both are linear in the length."""
-    return any(_names_prompt_expansion(text) for text in (command, expand_ansi_c_quotes(command)))
+    return any(_names_prompt_expansion(text) for text in (command, *ansi_c_readings(command)))  # RT2MF7
 
 
 def _names_prompt_expansion(command: str) -> bool:
@@ -499,7 +499,7 @@ def _detect_hardline_command(command: str) -> tuple:
     # Read the floors' sources: the raw command (a body may be a script something runs later) and the
     # body-dropped copies (a body quote can hide a grep after the terminator from the raw read).
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True):
-        if _grep_safe_detection_variant(_mask_quoted_newlines(expand_ansi_c_quotes(source)))[1]:
+        if any(_grep_safe_detection_variant(_mask_quoted_newlines(text))[1] for text in ansi_c_readings(source)):
             return (True, _MALFORMED_EXEC_DESCRIPTION)
     from approval.detection.wrappers import hardline_detection_variants
 
@@ -1711,21 +1711,21 @@ def _command_detection_variants(
     unterminated/mis-parsed `<<` stay.
     """
     seen: set[str] = set()
-    for source in dict.fromkeys((*heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors), *_parser_budget.heredocs_blanked(command))):  # every body out (RTMF6)
-        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
+    for source in dict.fromkeys(text for raw in (*heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors), *_parser_budget.heredocs_blanked(command)) for text in ansi_c_readings(raw)):  # every body out (RTMF6), each $'…' reading (RT2MF1)
+        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors, expanded=True):
             if variant not in seen:
                 seen.add(variant)
                 yield variant
 
 
 def _single_command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False, expanded=False):
     from approval.detection.wrappers import literal_heredoc_bodies
     # Mask quoted newlines BEFORE normalization: normalization strips escapes (\" -> ") and ""
     # pairs, corrupting quote tracking (`echo "a\""` becomes an unterminated quote) so masking
     # afterwards could swallow a REAL unquoted newline separator. The raw command carries faithful quote state
     # once $'...' is rewritten as plain single quotes (`$'\''` otherwise desyncs every quote-aware scanner).
-    command = expand_ansi_c_quotes(command)
+    command = command if expanded else expand_ansi_c_quotes(command)
     normalized = _normalize_command_for_detection(_mask_quoted_newlines(command))
     # Quote-aware grep parsing hides only structurally identified pattern operands; malformed or
     # ambiguous input stays byte-for-byte intact.
